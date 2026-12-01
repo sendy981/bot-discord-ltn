@@ -39,6 +39,8 @@ if (discordRestAgent && typeof setGlobalDispatcher === 'function') {
 
 const {
     Client,
+    Options,
+    Sweepers,
     GatewayIntentBits,
     PermissionsBitField,
     ActivityType,
@@ -165,6 +167,27 @@ const client = new Client({
         GatewayIntentBits.GuildVoiceStates,
         GatewayIntentBits.GuildMembers
     ],
+    ...(Options?.cacheWithLimits ? {
+        makeCache: Options.cacheWithLimits({
+            MessageManager: 25,
+            ReactionManager: 0,
+            GuildInviteManager: 0,
+            GuildScheduledEventManager: 0,
+            StageInstanceManager: 0
+        })
+    } : {}),
+    sweepers: {
+        messages: {
+            interval: 300,
+            lifetime: 900
+        },
+        ...(Sweepers?.archivedThreadSweepFilter ? {
+            threads: {
+                interval: 1800,
+                filter: Sweepers.archivedThreadSweepFilter({ lifetime: 3600 })
+            }
+        } : {})
+    },
     rest: {
         timeout: 30_000,
         retries: 3,
@@ -209,9 +232,14 @@ const PATH_ADMIN_BACKUPS = './admin_backups.json';
 const COOLDOWN_HARIAN = 24 * 60 * 60 * 1000;
 const COOLDOWN_WORK = 60 * 1000;
 const COOLDOWN_MENTION_BOT = 5 * 1000;
+const COOLDOWN_AFK_NOTIF = 15 * 1000;
+const MAX_ACTIVE_REMINDERS_PER_USER = 10;
 const giveawayTimers = new Map();
 const activeWorkShifts = new Map();
 const mentionBotCooldowns = new Map();
+const afkNotifCooldowns = new Map();
+const reminderTimers = new Map();
+let memoryMaintenanceInterval = null;
 const formatUang = jumlah => new Intl.NumberFormat('id-ID').format(jumlah);
 const saldoTidakTerbatas = userId => userId === BOT_OWNER_ID;
 const tampilkanSaldo = (userId, saldo) => saldoTidakTerbatas(userId) ? '♾️ Unlimited' : `${formatUang(saldo)} koin`;
@@ -654,6 +682,9 @@ const HELP_CATEGORY_META = Object.freeze({
 
 const HELP_COMMANDS = Object.freeze([
     { audience: 'public', category: 'ringkasan', usage: '`ltn help` / `ltn bantuan`', description: 'buka panduan command publik.' },
+    { audience: 'public', category: 'ringkasan', usage: '`ltn status`', description: 'lihat status uptime, ping, server, dan pemakaian RAM bot.' },
+    { audience: 'public', category: 'ringkasan', usage: '`ltn afk [alasan]`', description: 'pasang status AFK; otomatis memberi tahu saat kamu di-tag.' },
+    { audience: 'public', category: 'ringkasan', usage: '`ltn reminder [durasi] [pesan]`', description: 'kelola atau buat pengingat pribadi lewat panel interaktif.' },
     { audience: 'public', category: 'voice', usage: '`ltn vc panel`', description: 'kirim ulang panel ke chat voice milikmu.' },
     { audience: 'public', category: 'voice', usage: '`ltn vc owner` / `ltn vc pemilik`', description: 'lihat pemilik room sementara.' },
     { audience: 'public', category: 'voice', usage: '`ltn vc lock` / `ltn vc unlock`', description: 'kunci atau buka room milikmu.' },
@@ -724,6 +755,7 @@ const HELP_COMMANDS = Object.freeze([
     { audience: 'admin', category: 'pengaturan', usage: '`ltn backup buat` / `daftar` / `pulihkan <id>`', description: 'kelola backup konfigurasi server.' },
     { audience: 'admin', category: 'pengaturan', usage: '`ltn economy set daily <jumlah>` / `ltn economy set start <jumlah>`', description: 'atur hadiah daily atau saldo awal (alias `ekonomi`).' },
     { audience: 'admin', category: 'pengaturan', usage: '`ltn autorespon tambah <kata> | <balasan>` / `hapus <kata>` / `daftar` / `aktif` / `nonaktif`', description: 'kelola auto-respon (alias `auto-respon` / `autoresponse`).' },
+    { audience: 'admin', category: 'pengaturan', usage: '`ltn bothealth`', description: 'buka panel kesehatan RAM, cache, dan disk khusus owner bot.' },
 
     { audience: 'admin', category: 'voice', usage: '`ltn vc setup [#lobby]`', description: 'atur lobby voice sementara (Manage Channels).' },
     { audience: 'admin', category: 'voice', usage: '`ltn vc panel #channel` / `ltn vc panel setup #channel`', description: 'kirim/perbarui panel voice bersama (Manage Server).' },
@@ -1493,6 +1525,11 @@ function ambilDataPemain(server, userId, guildId) {
     if (!Number.isSafeInteger(pemain.level) || pemain.level < 0) pemain.level = 0;
     if (!Number.isSafeInteger(pemain.xp) || pemain.xp < 0) pemain.xp = 0;
     if (!Number.isSafeInteger(pemain.lastWork) || pemain.lastWork < 0) pemain.lastWork = 0;
+    if (pemain.afk !== undefined && pemain.afk !== null) {
+        if (typeof pemain.afk !== 'object' || typeof pemain.afk.reason !== 'string' || !Number.isFinite(pemain.afk.since)) {
+            delete pemain.afk;
+        }
+    }
     return pemain;
 }
 
@@ -1611,6 +1648,429 @@ async function kirimJadwalPengumuman(job) {
 function pulihkanJadwalPengumuman() {
     if (!Array.isArray(adminSchedules.jobs)) adminSchedules.jobs = [];
     for (const job of adminSchedules.jobs) jadwalkanPengumuman(job);
+}
+
+// ==========================================
+// STATUS BOT, OPTIMASI RAM YUELHOST, AFK & REMINDER
+// ==========================================
+function formatUptimeBot(ms) {
+    const totalDetik = Math.max(0, Math.floor((ms || 0) / 1000));
+    const hari = Math.floor(totalDetik / 86400);
+    const jam = Math.floor((totalDetik % 86400) / 3600);
+    const menit = Math.floor((totalDetik % 3600) / 60);
+    const detik = totalDetik % 60;
+    const bagian = [];
+    if (hari > 0) bagian.push(`${hari}h`);
+    if (jam > 0 || hari > 0) bagian.push(`${jam}j`);
+    if (menit > 0 || jam > 0 || hari > 0) bagian.push(`${menit}m`);
+    bagian.push(`${detik}d`);
+    return bagian.join(' ');
+}
+
+function formatDurasiSingkat(ms) {
+    const totalDetik = Math.max(1, Math.floor((ms || 0) / 1000));
+    const hari = Math.floor(totalDetik / 86400);
+    const jam = Math.floor((totalDetik % 86400) / 3600);
+    const menit = Math.floor((totalDetik % 3600) / 60);
+    const detik = totalDetik % 60;
+    if (hari > 0) return `${hari} hari ${jam} jam`;
+    if (jam > 0) return `${jam} jam ${menit} menit`;
+    if (menit > 0) return `${menit} menit ${detik} detik`;
+    return `${detik} detik`;
+}
+
+function formatUkuranMb(bytes) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function hitungStatistikCacheDiscord() {
+    let cachedMessages = 0;
+    for (const ch of client.channels.cache.values()) {
+        if (ch?.messages?.cache) cachedMessages += ch.messages.cache.size;
+    }
+    return {
+        guilds: client.guilds.cache.size,
+        users: client.users.cache.size,
+        channels: client.channels.cache.size,
+        messages: cachedMessages
+    };
+}
+
+function optimasiMemoriDanDisk() {
+    const memSebelum = process.memoryUsage().rss;
+    const sekarang = Date.now();
+    let prunedItems = 0;
+
+    if (typeof client.sweepMessages === 'function') {
+        try {
+            prunedItems += client.sweepMessages(900) || 0;
+        } catch (error) {
+            console.error('Gagal menyapu cache pesan Discord:', error);
+        }
+    }
+
+    for (const [kunci, waktu] of mentionBotCooldowns.entries()) {
+        if (sekarang - waktu >= COOLDOWN_MENTION_BOT) {
+            mentionBotCooldowns.delete(kunci);
+            prunedItems++;
+        }
+    }
+    for (const [kunci, waktu] of afkNotifCooldowns.entries()) {
+        if (sekarang - waktu >= COOLDOWN_AFK_NOTIF) {
+            afkNotifCooldowns.delete(kunci);
+            prunedItems++;
+        }
+    }
+    for (const [shiftId, shift] of activeWorkShifts.entries()) {
+        if (!shift || shift.resolved || sekarang - Number(shift.createdAt || 0) > 120_000) {
+            if (shift?.timeout) clearTimeout(shift.timeout);
+            activeWorkShifts.delete(shiftId);
+            prunedItems++;
+        }
+    }
+
+    let logsDiubah = false;
+    for (const [gid, entries] of Object.entries(adminLogs)) {
+        if (Array.isArray(entries) && entries.length > 300) {
+            const selisih = entries.length - 300;
+            entries.splice(0, selisih);
+            prunedItems += selisih;
+            logsDiubah = true;
+        } else if (!Array.isArray(entries)) {
+            delete adminLogs[gid];
+            logsDiubah = true;
+        }
+    }
+    if (logsDiubah) simpanAdminLogs();
+
+    let stateDiubah = false;
+    const batasGiveawayLama = 30 * 86400 * 1000;
+    for (const server of Object.values(owoState.servers || {})) {
+        if (server?.giveaways && typeof server.giveaways === 'object') {
+            const endedGiveaways = Object.entries(server.giveaways)
+                .filter(([, gw]) => gw && gw.ended && Number.isFinite(gw.endedAt))
+                .sort((a, b) => (b[1].endedAt || 0) - (a[1].endedAt || 0));
+            for (let i = 0; i < endedGiveaways.length; i++) {
+                const [gwId, gw] = endedGiveaways[i];
+                if (i >= 20 || sekarang - gw.endedAt > batasGiveawayLama) {
+                    delete server.giveaways[gwId];
+                    prunedItems++;
+                    stateDiubah = true;
+                }
+            }
+        }
+    }
+    if (stateDiubah) simpanOwoState();
+
+    if (typeof globalThis !== 'undefined' && typeof globalThis.gc === 'function') {
+        try {
+            globalThis.gc();
+        } catch {
+            // Abaikan jika GC tidak diekspos
+        }
+    }
+
+    const memSesudah = process.memoryUsage().rss;
+    return {
+        prunedItems,
+        rssBeforeMb: (memSebelum / (1024 * 1024)).toFixed(1),
+        rssAfterMb: (memSesudah / (1024 * 1024)).toFixed(1)
+    };
+}
+
+function buatPayloadStatusBot() {
+    const mem = process.memoryUsage();
+    const pingMs = Math.max(0, Math.round(client.ws.ping));
+    const totalGuilds = client.guilds.cache.size;
+    const totalMembers = [...client.guilds.cache.values()].reduce((total, g) => total + (g.memberCount || 0), 0);
+    const embed = new EmbedBuilder()
+        .setColor(THEME_COLOR)
+        .setAuthor({
+            name: 'Little Nook • Status Bot',
+            iconURL: client.user?.displayAvatarURL({ size: 256 })
+        })
+        .setDescription('Ringkasan kondisi bot dan performa server secara real-time.')
+        .addFields(
+            { name: '📡 Latency', value: `\`${pingMs}ms\``, inline: true },
+            { name: '⏱️ Uptime', value: `\`${formatUptimeBot(client.uptime)}\``, inline: true },
+            { name: '🌐 Jangkauan', value: `**${totalGuilds}** server • **${formatUang(totalMembers)}** anggota`, inline: true },
+            { name: '🧠 RAM (RSS)', value: `\`${formatUkuranMb(mem.rss)}\``, inline: true },
+            { name: '📦 Heap Used', value: `\`${formatUkuranMb(mem.heapUsed)} / ${formatUkuranMb(mem.heapTotal)}\``, inline: true },
+            { name: '⚙️ Runtime', value: `\`Node ${process.version}\``, inline: true }
+        )
+        .setFooter({ text: 'Hosting Node.js • Optimasi cache & penyimpanan aktif' })
+        .setTimestamp();
+
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId('status:refresh')
+            .setLabel('Refresh')
+            .setEmoji('🔄')
+            .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+            .setCustomId('status:reminders')
+            .setLabel('Reminder Saya')
+            .setEmoji('⏰')
+            .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId('status:owner-health')
+            .setLabel('Kesehatan Owner')
+            .setEmoji('🛠️')
+            .setStyle(ButtonStyle.Secondary)
+    );
+    return { embeds: [embed], components: [row] };
+}
+
+function buatPayloadKesehatanOwner({ note = null } = {}) {
+    const mem = process.memoryUsage();
+    const cacheStats = hitungStatistikCacheDiscord();
+    const pingMs = Math.max(0, Math.round(client.ws.ping));
+    const totalReminders = Array.isArray(adminSchedules.reminders) ? adminSchedules.reminders.length : 0;
+    const totalAnnounceJobs = Array.isArray(adminSchedules.jobs) ? adminSchedules.jobs.length : 0;
+    let dirtyStores = 0;
+    let diskBytesTotal = 0;
+    for (const store of jsonStoreRegistry.values()) {
+        if (store.dirty || store.pendingAgain) dirtyStores++;
+        try {
+            if (fs.existsSync(store.path)) diskBytesTotal += fs.statSync(store.path).size;
+        } catch {
+            // Abaikan jika file sedang di-rename
+        }
+    }
+
+    const embed = new EmbedBuilder()
+        .setColor(0x2b2d31)
+        .setTitle('🛠️ Panel Kesehatan Bot (Owner)')
+        .setDescription(note ? `> ${note}\n\nPantauan resource Node.js Yuelhost, cache memori, dan penyimpanan async.` : 'Pantauan resource Node.js Yuelhost, cache memori, dan penyimpanan async.')
+        .addFields(
+            {
+                name: '🧠 Memori Proses',
+                value: `RSS: \`${formatUkuranMb(mem.rss)}\`\nHeap: \`${formatUkuranMb(mem.heapUsed)} / ${formatUkuranMb(mem.heapTotal)}\`\nExternal: \`${formatUkuranMb(mem.external)}\``,
+                inline: true
+            },
+            {
+                name: '🗂️ Cache Discord',
+                value: `Guild: **${cacheStats.guilds}**\nUser: **${cacheStats.users}**\nChannel: **${cacheStats.channels}**\nPesan RAM: **${cacheStats.messages}**`,
+                inline: true
+            },
+            {
+                name: '⏱️ Timer & Penyimpanan',
+                value: `Ping: \`${pingMs}ms\` • Uptime: \`${formatUptimeBot(client.uptime)}\`\nGiveaway: **${giveawayTimers.size}** • Jadwal: **${totalAnnounceJobs}** • Reminder: **${totalReminders}**\nStore dirty: **${dirtyStores}** • Total JSON: \`${(diskBytesTotal / 1024).toFixed(1)} KB\``,
+                inline: false
+            }
+        )
+        .setTimestamp();
+
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId('ownerhealth:refresh')
+            .setLabel('Refresh')
+            .setEmoji('🔄')
+            .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+            .setCustomId('ownerhealth:flush')
+            .setLabel('Flush Simpan Data')
+            .setEmoji('💾')
+            .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+            .setCustomId('ownerhealth:prune')
+            .setLabel('Bersihkan Cache & Prune')
+            .setEmoji('🧹')
+            .setStyle(ButtonStyle.Secondary)
+    );
+    return { embeds: [embed], components: [row] };
+}
+
+function ambilDaftarReminderAktif(userId) {
+    if (!Array.isArray(adminSchedules.reminders)) adminSchedules.reminders = [];
+    return adminSchedules.reminders
+        .filter(item => item && item.userId === userId)
+        .sort((a, b) => a.remindAt - b.remindAt);
+}
+
+function hapusTimerReminder(reminderId) {
+    const existing = reminderTimers.get(reminderId);
+    if (existing) {
+        clearTimeout(existing);
+        reminderTimers.delete(reminderId);
+    }
+}
+
+function jadwalkanReminder(reminder) {
+    if (!reminder || !reminder.id) return;
+    hapusTimerReminder(reminder.id);
+    const sisa = reminder.remindAt - Date.now();
+    if (sisa <= 0) {
+        void kirimReminder(reminder);
+        return;
+    }
+    const timer = setTimeout(() => {
+        reminderTimers.delete(reminder.id);
+        if (reminder.remindAt - Date.now() > 0) jadwalkanReminder(reminder);
+        else void kirimReminder(reminder);
+    }, Math.min(sisa, 2147480000));
+    if (typeof timer.unref === 'function') timer.unref();
+    reminderTimers.set(reminder.id, timer);
+}
+
+async function kirimReminder(reminder) {
+    hapusTimerReminder(reminder.id);
+    if (!Array.isArray(adminSchedules.reminders)) adminSchedules.reminders = [];
+    const masihAda = adminSchedules.reminders.some(item => item && item.id === reminder.id);
+    if (!masihAda) return;
+
+    adminSchedules.reminders = adminSchedules.reminders.filter(item => item && item.id !== reminder.id);
+    simpanAdminSchedules();
+
+    const reminderEmbed = new EmbedBuilder()
+        .setColor(THEME_COLOR)
+        .setTitle('⏰ Pengingat Waktunya Tiba!')
+        .setDescription(reminder.message.slice(0, 1800))
+        .addFields(
+            { name: 'Dibuat', value: `<t:${Math.floor((reminder.createdAt || Date.now()) / 1000)}:R>`, inline: true }
+        )
+        .setTimestamp();
+    const snoozeRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId('reminder:snooze:10m')
+            .setLabel('Tunda 10 Menit')
+            .setEmoji('💤')
+            .setStyle(ButtonStyle.Secondary)
+    );
+
+    try {
+        const user = await client.users.fetch(reminder.userId);
+        await kirimDenganRetry(
+            () => user.send({ embeds: [reminderEmbed], components: [snoozeRow] }),
+            { maxAttempts: 2, label: `DM Reminder ${reminder.id}` }
+        );
+        return;
+    } catch {
+        // Fallback ke channel asal jika DM pengguna dikunci
+    }
+
+    if (reminder.channelId) {
+        const channel = await client.channels.fetch(reminder.channelId).catch(() => null);
+        if (channel?.isTextBased() && typeof channel.send === 'function') {
+            await kirimDenganRetry(() => channel.send({
+                content: `⏰ <@${reminder.userId}>, ini pengingatmu:`,
+                embeds: [reminderEmbed],
+                components: [snoozeRow],
+                allowedMentions: { users: [reminder.userId] }
+            }), { maxAttempts: 2, label: `Channel Reminder ${reminder.id}` }).catch(err => {
+                console.error(`Gagal mengirim reminder ${reminder.id}:`, err);
+            });
+        }
+    }
+}
+
+function pulihkanJadwalReminder() {
+    if (!Array.isArray(adminSchedules.reminders)) adminSchedules.reminders = [];
+    for (const reminder of adminSchedules.reminders) {
+        if (reminder && reminder.id && reminder.userId) jadwalkanReminder(reminder);
+    }
+}
+
+function buatReminderBaru({ userId, guildId, channelId, durasiText, messageText }) {
+    const durasiMs = parseDurasi(durasiText);
+    if (!durasiMs || durasiMs < 10_000 || durasiMs > 30 * 86400_000) {
+        return { ok: false, error: 'Durasi pengingat harus antara `10s` sampai `30d` (contoh: `15m`, `2h`, `1d`).' };
+    }
+    const cleanMsg = (messageText || '').trim().slice(0, 500);
+    if (!cleanMsg) {
+        return { ok: false, error: 'Masukkan isi pesan pengingat terlebih dahulu.' };
+    }
+    const aktif = ambilDaftarReminderAktif(userId);
+    if (aktif.length >= MAX_ACTIVE_REMINDERS_PER_USER) {
+        return { ok: false, error: `Batas maksimal adalah ${MAX_ACTIVE_REMINDERS_PER_USER} reminder aktif per pengguna. Hapus salah satu dari panel terlebih dahulu.` };
+    }
+    const sekarang = Date.now();
+    const reminder = {
+        id: `${sekarang.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+        userId,
+        guildId: guildId || null,
+        channelId: channelId || null,
+        message: cleanMsg,
+        remindAt: sekarang + durasiMs,
+        createdAt: sekarang
+    };
+    adminSchedules.reminders.push(reminder);
+    simpanAdminSchedules();
+    jadwalkanReminder(reminder);
+    return { ok: true, reminder };
+}
+
+function buatPayloadPanelReminder(userId, guildId = 'dm') {
+    const daftar = ambilDaftarReminderAktif(userId);
+    const deskripsi = daftar.length
+        ? daftar.map((item, idx) => {
+            const unix = Math.floor(item.remindAt / 1000);
+            const ringkas = amanUntukTeksDiscord(item.message.replace(/\s+/g, ' ').slice(0, 80));
+            return `**${idx + 1}.** <t:${unix}:R> (<t:${unix}:t>) — ${ringkas}`;
+        }).join('\n')
+        : 'Belum ada pengingat aktif. Tekan **Buat Reminder** di bawah untuk menambah pengingat baru.';
+
+    const embed = new EmbedBuilder()
+        .setColor(THEME_COLOR)
+        .setTitle('⏰ Panel Pengingat Pribadi')
+        .setDescription(deskripsi.slice(0, 3800))
+        .setFooter({ text: `${daftar.length}/${MAX_ACTIVE_REMINDERS_PER_USER} pengingat aktif • Dikirim ke DM (atau channel ini jika DM terkunci)` })
+        .setTimestamp();
+
+    const rows = [
+        new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId(`reminder:open-modal:${guildId || 'dm'}:${userId}`)
+                .setLabel('Buat Reminder')
+                .setEmoji('➕')
+                .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+                .setCustomId(`reminder:refresh:${guildId || 'dm'}:${userId}`)
+                .setLabel('Refresh')
+                .setEmoji('🔄')
+                .setStyle(ButtonStyle.Secondary)
+        )
+    ];
+
+    if (daftar.length > 0) {
+        rows.push(new ActionRowBuilder().addComponents(
+            new StringSelectMenuBuilder()
+                .setCustomId(`reminder:delete:${guildId || 'dm'}:${userId}`)
+                .setPlaceholder('Pilih pengingat yang ingin dibatalkan...')
+                .addOptions(daftar.slice(0, 10).map((item, idx) => ({
+                    label: `${idx + 1}. ${item.message.replace(/\s+/g, ' ').slice(0, 75)}`,
+                    value: item.id,
+                    description: `Jatuh tempo ${new Date(item.remindAt).toLocaleString('id-ID')}`.slice(0, 100),
+                    emoji: '🗑️'
+                })))
+        ));
+    }
+
+    return { embeds: [embed], components: rows };
+}
+
+function buatModalReminder(guildId = 'dm') {
+    const durationInput = new TextInputBuilder()
+        .setCustomId('duration')
+        .setLabel('Durasi (contoh: 10m, 2h, 1d)')
+        .setStyle(TextInputStyle.Short)
+        .setPlaceholder('30m')
+        .setRequired(true)
+        .setMaxLength(15);
+    const messageInput = new TextInputBuilder()
+        .setCustomId('message')
+        .setLabel('Pesan pengingat')
+        .setStyle(TextInputStyle.Paragraph)
+        .setPlaceholder('Contoh: Klaim daily & cek tugas')
+        .setRequired(true)
+        .setMaxLength(500);
+    return new ModalBuilder()
+        .setCustomId(`reminder-modal:create:${guildId || 'dm'}`)
+        .setTitle('Buat Pengingat Baru')
+        .addComponents(
+            new ActionRowBuilder().addComponents(durationInput),
+            new ActionRowBuilder().addComponents(messageInput)
+        );
 }
 
 function parseJumlah(input, saldo) {
@@ -3859,6 +4319,13 @@ client.on('clientReady', async () => {
         client.user.setActivity('Anggota Server', { type: ActivityType.Watching });
         pulihkanJadwalPengumuman();
         pulihkanJadwalGiveaway();
+        pulihkanJadwalReminder();
+        if (!memoryMaintenanceInterval) {
+            memoryMaintenanceInterval = setInterval(() => {
+                optimasiMemoriDanDisk();
+            }, 30 * 60 * 1000);
+            if (typeof memoryMaintenanceInterval.unref === 'function') memoryMaintenanceInterval.unref();
+        }
         try {
             await kirimDenganRetry(() => client.application.commands.set([]), { label: 'Hapus slash global' });
         } catch (error) {
@@ -3953,6 +4420,47 @@ async function prosesPesan(message) {
     }
     const guildId = message.guild?.id;
     const serverData = guildId ? ambilDataServer(guildId) : null;
+
+    if (!message.isSlashCommand && serverData) {
+        const senderState = serverData.users?.[message.author.id];
+        if (senderState?.afk && command !== 'afk') {
+            const durasiAfk = formatDurasiSingkat(Date.now() - senderState.afk.since);
+            delete senderState.afk;
+            simpanOwoState();
+            message.reply({
+                content: `👋 Selamat datang kembali ${message.author}! Status AFK kamu dicabut (AFK selama **${durasiAfk}**).`,
+                allowedMentions: { repliedUser: false }
+            }).then(msg => setTimeout(() => msg.delete().catch(() => null), 8000)).catch(() => null);
+        }
+
+        if (!message.mentions?.everyone && message.mentions?.users?.size > 0) {
+            const afkTargets = [];
+            for (const targetUser of message.mentions.users.values()) {
+                if (!targetUser || targetUser.bot || targetUser.id === message.author.id) continue;
+                const targetState = serverData.users?.[targetUser.id];
+                if (!targetState?.afk) continue;
+                const notifKey = `${message.channel.id}:${targetUser.id}`;
+                const sekarang = Date.now();
+                if (sekarang - (afkNotifCooldowns.get(notifKey) || 0) < COOLDOWN_AFK_NOTIF) continue;
+                afkNotifCooldowns.set(notifKey, sekarang);
+                afkTargets.push({ user: targetUser, afk: targetState.afk });
+                if (afkTargets.length >= 3) break;
+            }
+            if (afkTargets.length > 0) {
+                const deskripsiAfk = afkTargets.map(({ user, afk }) => {
+                    const sinceUnix = Math.floor((afk.since || Date.now()) / 1000);
+                    return `💤 **${amanUntukTeksDiscord(user.username)}** sedang **AFK** sejak <t:${sinceUnix}:R>\nAlasan: **${amanUntukTeksDiscord(afk.reason)}**`;
+                }).join('\n\n');
+                const afkEmbed = new EmbedBuilder()
+                    .setColor(0x2b2d31)
+                    .setDescription(deskripsiAfk);
+                message.reply({
+                    embeds: [afkEmbed],
+                    allowedMentions: { parse: [], repliedUser: false }
+                }).catch(() => null);
+            }
+        }
+    }
 
     if (command === 'modlog') {
         if (!serverData || !message.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
@@ -5705,6 +6213,72 @@ async function prosesPesan(message) {
     }
 
     // ==========================================
+    // FITUR STATUS BOT, KESEHATAN OWNER, AFK & REMINDER
+    // ==========================================
+    if (command === 'status') {
+        return message.reply(buatPayloadStatusBot());
+    }
+
+    if (command === 'bothealth' || command === 'health') {
+        if (message.author.id !== BOT_OWNER_ID) {
+            return message.reply('🔒 Perintah ini hanya tersedia untuk **Owner Bot**.');
+        }
+        if (message.isSlashCommand) {
+            return message.reply(buatPayloadKesehatanOwner());
+        }
+        return message.reply({
+            content: '🛠️ Buka **Panel Kesehatan Owner** secara privat melalui tombol di bawah agar detail sistem tidak tampil di channel publik.',
+            components: [new ActionRowBuilder().addComponents(
+                new ButtonBuilder()
+                    .setCustomId('status:owner-health')
+                    .setLabel('Buka Kesehatan Owner')
+                    .setEmoji('🛠️')
+                    .setStyle(ButtonStyle.Primary)
+            )]
+        });
+    }
+
+    if (command === 'afk') {
+        if (!serverData) return message.reply('⚠️ Fitur AFK hanya dapat digunakan di dalam server Discord.');
+        const alasan = args.join(' ').trim().slice(0, 200) || 'Sedang sibuk';
+        statePemain.afk = { reason: alasan, since: Date.now() };
+        simpanOwoState();
+        return message.reply({
+            content: `💤 ${message.author} sekarang berstatus **AFK** — **${amanUntukTeksDiscord(alasan)}**`,
+            allowedMentions: { parse: [], repliedUser: false }
+        });
+    }
+
+    if (command === 'reminder' || command === 'remind') {
+        if (!args.length) {
+            return message.reply(buatPayloadPanelReminder(userId, guildId || 'dm'));
+        }
+        const durasiArg = args[0];
+        const pesanReminder = args.slice(1).join(' ').trim();
+        const dibuat = buatReminderBaru({
+            userId,
+            guildId,
+            channelId: message.channel?.id,
+            durasiText: durasiArg,
+            messageText: pesanReminder
+        });
+        if (!dibuat.ok) {
+            return message.reply(`⚠️ ${dibuat.error}`);
+        }
+        const unix = Math.floor(dibuat.reminder.remindAt / 1000);
+        return message.reply({
+            content: `⏰ Pengingat disimpan! Saya akan mengingatkanmu <t:${unix}:R> (<t:${unix}:t>): **${amanUntukTeksDiscord(dibuat.reminder.message)}**`,
+            components: [new ActionRowBuilder().addComponents(
+                new ButtonBuilder()
+                    .setCustomId(`reminder:refresh:${guildId || 'dm'}:${userId}`)
+                    .setLabel('Kelola Panel Reminder')
+                    .setEmoji('⏰')
+                    .setStyle(ButtonStyle.Secondary)
+            )]
+        });
+    }
+
+    // ==========================================
     // FITUR MENU HELP (BANTUAN)
     // ==========================================
     if (command === 'help' || command === 'bantuan') {
@@ -5804,7 +6378,7 @@ async function jalankanSlashCommand(interaction) {
             await interaction.showModal(buatModalConfession(interaction.guild.id));
             return;
         }
-        const isPrivateSlash = interaction.commandName === 'confess';
+        const isPrivateSlash = ['confess', 'bothealth'].includes(interaction.commandName);
         await interaction.deferReply({ ephemeral: isPrivateSlash });
         const route = interaction.commandName === 'join-vc'
             ? 'join vc'
@@ -7008,6 +7582,135 @@ client.on('interactionCreate', async interaction => {
             ephemeral: true
         });
         return;
+    }
+
+    if (interaction.isButton() && customId === 'status:refresh') {
+        await interaction.update(buatPayloadStatusBot());
+        return;
+    }
+
+    if (interaction.isButton() && customId === 'status:reminders') {
+        await interaction.reply({
+            ...buatPayloadPanelReminder(interaction.user.id, guild?.id || 'dm'),
+            ephemeral: true
+        });
+        return;
+    }
+
+    if (interaction.isButton() && customId === 'status:owner-health') {
+        if (interaction.user.id !== BOT_OWNER_ID) {
+            await interaction.reply({ content: '🔒 Panel kesehatan ini hanya dapat diakses oleh **Owner Bot**.', ephemeral: true });
+            return;
+        }
+        await interaction.reply({
+            ...buatPayloadKesehatanOwner(),
+            ephemeral: true
+        });
+        return;
+    }
+
+    if (interaction.isButton() && customId.startsWith('ownerhealth:')) {
+        if (interaction.user.id !== BOT_OWNER_ID) {
+            await interaction.reply({ content: '🔒 Aksi ini hanya tersedia untuk **Owner Bot**.', ephemeral: true });
+            return;
+        }
+        const aksiOwner = customId.split(':')[1];
+        if (aksiOwner === 'flush') {
+            flushSemuaDataSinkron();
+            await interaction.update(buatPayloadKesehatanOwner({ note: '✅ Seluruh data JSON berhasil di-flush ke disk.' }));
+            return;
+        }
+        if (aksiOwner === 'prune') {
+            const hasilPrune = optimasiMemoriDanDisk();
+            await interaction.update(buatPayloadKesehatanOwner({
+                note: `🧹 Optimasi selesai: ${hasilPrune.prunedItems} entri dibersihkan • RSS ${hasilPrune.rssBeforeMb} MB → ${hasilPrune.rssAfterMb} MB.`
+            }));
+            return;
+        }
+        await interaction.update(buatPayloadKesehatanOwner());
+        return;
+    }
+
+    if (customId.startsWith('reminder:') || customId.startsWith('reminder-modal:')) {
+        if (interaction.isButton() && customId.startsWith('reminder:snooze:')) {
+            const durasiSnooze = customId.split(':')[2] || '10m';
+            const pesanLama = interaction.message?.embeds?.[0]?.description || 'Pengingat yang ditunda';
+            const dibuat = buatReminderBaru({
+                userId: interaction.user.id,
+                guildId: guild?.id || null,
+                channelId: interaction.channelId,
+                durasiText: durasiSnooze,
+                messageText: pesanLama
+            });
+            if (!dibuat.ok) {
+                await interaction.reply({ content: `⚠️ ${dibuat.error}`, ephemeral: true });
+                return;
+            }
+            const unix = Math.floor(dibuat.reminder.remindAt / 1000);
+            await interaction.reply({
+                content: `💤 Pengingat ditunda 10 menit! Saya akan mengingatkan lagi <t:${unix}:R>.`,
+                ephemeral: true
+            });
+            return;
+        }
+
+        if (interaction.isModalSubmit() && customId.startsWith('reminder-modal:create:')) {
+            const targetGuildId = customId.split(':')[2] || 'dm';
+            const durasiInput = interaction.fields.getTextInputValue('duration').trim();
+            const pesanInput = interaction.fields.getTextInputValue('message').trim();
+            const dibuat = buatReminderBaru({
+                userId: interaction.user.id,
+                guildId: targetGuildId === 'dm' ? null : targetGuildId,
+                channelId: interaction.channelId,
+                durasiText: durasiInput,
+                messageText: pesanInput
+            });
+            if (!dibuat.ok) {
+                await interaction.reply({ content: `⚠️ ${dibuat.error}`, ephemeral: true });
+                return;
+            }
+            const unix = Math.floor(dibuat.reminder.remindAt / 1000);
+            await interaction.reply({
+                content: `✅ Pengingat dijadwalkan <t:${unix}:R> (<t:${unix}:t>): **${amanUntukTeksDiscord(dibuat.reminder.message)}**`,
+                ...buatPayloadPanelReminder(interaction.user.id, targetGuildId),
+                ephemeral: true
+            });
+            return;
+        }
+
+        const [, aksiReminder, targetGuildId, pemilikReminder] = customId.split(':');
+        if (pemilikReminder && interaction.user.id !== pemilikReminder) {
+            await interaction.reply({
+                content: 'Panel reminder ini milik pengguna lain. Ketik `ltn reminder` atau `/reminder` untuk membuka milikmu.',
+                ephemeral: true
+            });
+            return;
+        }
+        if (interaction.isButton() && aksiReminder === 'open-modal') {
+            await interaction.showModal(buatModalReminder(targetGuildId || guild?.id || 'dm'));
+            return;
+        }
+        if (interaction.isButton() && aksiReminder === 'refresh') {
+            await interaction.update(buatPayloadPanelReminder(interaction.user.id, targetGuildId || guild?.id || 'dm'));
+            return;
+        }
+        if (interaction.isStringSelectMenu() && aksiReminder === 'delete') {
+            const reminderId = interaction.values[0];
+            if (!Array.isArray(adminSchedules.reminders)) adminSchedules.reminders = [];
+            const targetReminder = adminSchedules.reminders.find(item => item && item.id === reminderId && item.userId === interaction.user.id);
+            if (!targetReminder) {
+                await interaction.reply({ content: 'ℹ️ Pengingat tersebut sudah selesai atau tidak ditemukan.', ephemeral: true });
+                return;
+            }
+            hapusTimerReminder(reminderId);
+            adminSchedules.reminders = adminSchedules.reminders.filter(item => item && item.id !== reminderId);
+            simpanAdminSchedules();
+            await interaction.update({
+                content: `🗑️ Pengingat **${amanUntukTeksDiscord(targetReminder.message.slice(0, 80))}** dibatalkan.`,
+                ...buatPayloadPanelReminder(interaction.user.id, targetGuildId || guild?.id || 'dm')
+            });
+            return;
+        }
     }
 
     if (interaction.isStringSelectMenu() && customId.startsWith('help-select:')) {
