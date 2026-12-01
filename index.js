@@ -208,8 +208,10 @@ const PATH_ADMIN_SCHEDULES = './admin_schedules.json';
 const PATH_ADMIN_BACKUPS = './admin_backups.json';
 const COOLDOWN_HARIAN = 24 * 60 * 60 * 1000;
 const COOLDOWN_WORK = 60 * 1000;
+const COOLDOWN_MENTION_BOT = 5 * 1000;
 const giveawayTimers = new Map();
 const activeWorkShifts = new Map();
+const mentionBotCooldowns = new Map();
 const formatUang = jumlah => new Intl.NumberFormat('id-ID').format(jumlah);
 const saldoTidakTerbatas = userId => userId === BOT_OWNER_ID;
 const tampilkanSaldo = (userId, saldo) => saldoTidakTerbatas(userId) ? '♾️ Unlimited' : `${formatUang(saldo)} koin`;
@@ -3893,6 +3895,54 @@ client.on('guildCreate', async guild => {
 async function prosesPesan(message) {
     if (message.author.bot) return;
 
+    if (!message.isSlashCommand && message.guild && client.user?.id && !message.reference && !message.mentions?.everyone) {
+        const mentionTunggalRegex = new RegExp(`^<@!?${client.user.id}>$`);
+        if (mentionTunggalRegex.test(message.content.trim())) {
+            const sekarang = Date.now();
+            const cooldownKey = `${message.guild.id}:${message.author.id}`;
+            const terakhirTag = mentionBotCooldowns.get(cooldownKey) || 0;
+            if (sekarang - terakhirTag < COOLDOWN_MENTION_BOT) return;
+            mentionBotCooldowns.set(cooldownKey, sekarang);
+            if (mentionBotCooldowns.size > 1000) {
+                for (const [kunci, waktu] of mentionBotCooldowns.entries()) {
+                    if (sekarang - waktu >= COOLDOWN_MENTION_BOT) mentionBotCooldowns.delete(kunci);
+                }
+            }
+            const pingMs = Math.max(0, Math.round(client.ws.ping));
+            const mentionEmbed = new EmbedBuilder()
+                .setColor(0x2b2d31)
+                .setAuthor({
+                    name: 'Little Nook',
+                    iconURL: client.user.displayAvatarURL({ size: 256 })
+                })
+                .setDescription(
+                    `Hai ${message.author}, ada yang bisa saya bantu di sudut kecil ini? ✨\n` +
+                    `Kamu bisa memanggil saya dengan **Slash Command (\`/\`)** atau prefix **\`ltn\`**.`
+                )
+                .addFields(
+                    { name: '📘 Bantuan', value: '`/help` atau `ltn help`', inline: true },
+                    { name: '📡 Latency', value: `\`${pingMs}ms\``, inline: true }
+                );
+            const mentionRow = new ActionRowBuilder().addComponents(
+                new ButtonBuilder()
+                    .setCustomId('mention-help:open')
+                    .setLabel('Buka Menu Help')
+                    .setEmoji('📘')
+                    .setStyle(ButtonStyle.Secondary)
+            );
+            try {
+                await message.reply({
+                    embeds: [mentionEmbed],
+                    components: [mentionRow],
+                    allowedMentions: { repliedUser: false }
+                });
+            } catch (error) {
+                console.error('Gagal membalas mention langsung bot:', error);
+            }
+            return;
+        }
+    }
+
     const prefixMatch = message.content.match(/^ltn\s+/i);
     const isCommand = Boolean(prefixMatch);
     const args = isCommand ? message.content.slice(prefixMatch[0].length).trim().split(/ +/) : [];
@@ -6948,6 +6998,15 @@ client.on('interactionCreate', async interaction => {
         simpanUang();
         simpanOwoState();
         await interaction.update({ content: `✅ Berhasil mengirim **${formatUang(pending.amount)} koin** kepada **${target.user.tag}**.`, embeds: [], components: [] });
+        return;
+    }
+
+    if (interaction.isButton() && customId === 'mention-help:open') {
+        await interaction.reply({
+            embeds: [buatHelpEmbed('ringkasan', false)],
+            components: buatMenuHelp(interaction.user.id, 'ringkasan', false),
+            ephemeral: true
+        });
         return;
     }
 
