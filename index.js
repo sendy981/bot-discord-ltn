@@ -3269,12 +3269,15 @@ function gambarKartuMetrikMiniGame(ctx, x, y, w, h, label, value, accent = '#fd4
     ctx.restore();
 }
 
-function gambarIkonSlotVektor(ctx, cx, cy, simbol, highlight = false) {
+function gambarIkonSlotVektor(ctx, cx, cy, simbol, highlight = false, radius = 36, stretchY = 1) {
     const meta = SLOT_SYMBOL_META[simbol] || SLOT_SYMBOL_META['🐺'];
     const r = 36;
+    const scale = radius / 36;
     ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale * stretchY);
     ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fillStyle = meta.bg;
     ctx.fill();
     ctx.lineWidth = highlight ? 3 : 2;
@@ -3287,55 +3290,55 @@ function gambarIkonSlotVektor(ctx, cx, cy, simbol, highlight = false) {
     if (simbol === '🐺') {
         // Wolf angular crest
         ctx.beginPath();
-        ctx.moveTo(cx - 18, cy - 18);
-        ctx.lineTo(cx - 8, cy - 6);
-        ctx.lineTo(cx + 8, cy - 6);
-        ctx.lineTo(cx + 18, cy - 18);
-        ctx.lineTo(cx + 16, cy + 8);
-        ctx.lineTo(cx, cy + 22);
-        ctx.lineTo(cx - 16, cy + 8);
+        ctx.moveTo(-18, -18);
+        ctx.lineTo(-8, -6);
+        ctx.lineTo(8, -6);
+        ctx.lineTo(18, -18);
+        ctx.lineTo(16, 8);
+        ctx.lineTo(0, 22);
+        ctx.lineTo(-16, 8);
         ctx.closePath();
         ctx.stroke();
     } else if (simbol === '🐰') {
         // Hare twin ears + circle
         ctx.beginPath();
-        ctx.ellipse(cx - 8, cy - 14, 5, 13, -0.15, 0, Math.PI * 2);
-        ctx.ellipse(cx + 8, cy - 14, 5, 13, 0.15, 0, Math.PI * 2);
+        ctx.ellipse(-8, -14, 5, 13, -0.15, 0, Math.PI * 2);
+        ctx.ellipse(8, -14, 5, 13, 0.15, 0, Math.PI * 2);
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(cx, cy + 8, 13, 0, Math.PI * 2);
+        ctx.arc(0, 8, 13, 0, Math.PI * 2);
         ctx.stroke();
     } else if (simbol === '🦊') {
         // Fox diamond mask
         ctx.beginPath();
-        ctx.moveTo(cx - 20, cy - 14);
-        ctx.lineTo(cx, cy - 2);
-        ctx.lineTo(cx + 20, cy - 14);
-        ctx.lineTo(cx + 14, cy + 10);
-        ctx.lineTo(cx, cy + 22);
-        ctx.lineTo(cx - 14, cy + 10);
+        ctx.moveTo(-20, -14);
+        ctx.lineTo(0, -2);
+        ctx.lineTo(20, -14);
+        ctx.lineTo(14, 10);
+        ctx.lineTo(0, 22);
+        ctx.lineTo(-14, 10);
         ctx.closePath();
         ctx.stroke();
     } else if (simbol === '🐼') {
         // Panda circle + twin round ears
         ctx.beginPath();
-        ctx.arc(cx - 14, cy - 15, 7, 0, Math.PI * 2);
-        ctx.arc(cx + 14, cy - 15, 7, 0, Math.PI * 2);
+        ctx.arc(-14, -15, 7, 0, Math.PI * 2);
+        ctx.arc(14, -15, 7, 0, Math.PI * 2);
         ctx.fill();
         ctx.beginPath();
-        ctx.arc(cx, cy + 4, 16, 0, Math.PI * 2);
+        ctx.arc(0, 4, 16, 0, Math.PI * 2);
         ctx.stroke();
     } else {
         // Dragon radiant star-crown
         ctx.beginPath();
-        ctx.moveTo(cx, cy - 22);
-        ctx.lineTo(cx + 10, cy - 5);
-        ctx.lineTo(cx + 22, cy - 10);
-        ctx.lineTo(cx + 14, cy + 12);
-        ctx.lineTo(cx, cy + 22);
-        ctx.lineTo(cx - 14, cy + 12);
-        ctx.lineTo(cx - 22, cy - 10);
-        ctx.lineTo(cx - 10, cy - 5);
+        ctx.moveTo(0, -22);
+        ctx.lineTo(10, -5);
+        ctx.lineTo(22, -10);
+        ctx.lineTo(14, 12);
+        ctx.lineTo(0, 22);
+        ctx.lineTo(-14, 12);
+        ctx.lineTo(-22, -10);
+        ctx.lineTo(-10, -5);
         ctx.closePath();
         ctx.stroke();
     }
@@ -3460,16 +3463,30 @@ function buatGambarCoinflipHD({ status, taruhan, payout = 0, streak = 0, xp = 0,
     return canvas.toBuffer('image/png');
 }
 
-function buatGambarSlotHD({ simbol, taruhan, status, payout = 0, streak = 0, xp = 0 }) {
+function buatGambarSlotHD({ simbol, taruhan, status, payout = 0, streak = 0, xp = 0, lockedCount = 3, spinStep = 0 }) {
     const isSpin = status === 'spinning';
     const isJackpot = status === 'jackpot';
     const isWin = status === 'win' || isJackpot;
-    const accentHex = isSpin ? '#fd4ddf' : isJackpot ? '#facc15' : isWin ? '#2ecc71' : '#e74c3c';
-    const badgeText = isSpin ? 'REELS SPINNING' : isJackpot ? 'JACKPOT 5×' : isWin ? 'WIN 1.5×' : 'ZONK';
+    const effectiveLocked = isSpin ? Math.max(0, Math.min(3, Number(lockedCount) || 0)) : 3;
+    const nearJackpot = isSpin && effectiveLocked === 2 && simbol[0] && simbol[0] === simbol[1];
+    const accentHex = isSpin
+        ? (nearJackpot ? '#facc15' : '#fd4ddf')
+        : isJackpot
+            ? '#facc15'
+            : isWin
+                ? '#2ecc71'
+                : '#e74c3c';
+    const badgeText = isSpin
+        ? (nearJackpot ? 'ALMOST 5×?!' : effectiveLocked === 0 ? 'SPINNING ALL' : `LOCKED ${effectiveLocked}/3`)
+        : isJackpot
+            ? 'JACKPOT 5×'
+            : isWin
+                ? 'WIN 1.5×'
+                : 'ZONK';
 
     const { canvas, ctx, width } = buatKanvasDasarMiniGame({
         width: 800,
-        height: 430,
+        height: 450,
         accentHex,
         title: 'L T N  •  ANIMAL SLOTS',
         subtitle: '3 Cocok = 5× Taruhan  •  2 Cocok = 1.5× Taruhan',
@@ -3479,46 +3496,206 @@ function buatGambarSlotHD({ simbol, taruhan, status, payout = 0, streak = 0, xp 
 
     const reelCount = 3;
     const reelW = 216;
-    const reelH = 172;
-    const reelGap = 32;
+    const reelH = 196;
+    const reelGap = 30;
     const startX = (width - (reelW * reelCount + reelGap * (reelCount - 1))) / 2;
-    const reelY = 114;
+    const reelY = 112;
+    const winY = reelY + 34;
+    const winH = reelH - 42;
+    const centerY = winY + winH / 2;
 
     const counts = {};
     for (const s of simbol) counts[s] = (counts[s] || 0) + 1;
 
+    // Horizontal payline connectors across all 3 reels
+    ctx.save();
+    ctx.strokeStyle = isSpin
+        ? (nearJackpot ? 'rgba(250, 204, 21, 0.55)' : 'rgba(253, 77, 223, 0.45)')
+        : isWin
+            ? `${accentHex}cc`
+            : 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = isWin || nearJackpot ? 3 : 2;
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.moveTo(startX - 18, centerY);
+    ctx.lineTo(startX + reelW * reelCount + reelGap * (reelCount - 1) + 18, centerY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Left & right payline triangle pointers
+    const leftEdge = startX - 24;
+    const rightEdge = startX + reelW * reelCount + reelGap * (reelCount - 1) + 24;
+    ctx.fillStyle = accentHex;
+    ctx.beginPath();
+    ctx.moveTo(leftEdge, centerY - 9);
+    ctx.lineTo(leftEdge + 12, centerY);
+    ctx.lineTo(leftEdge, centerY + 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(rightEdge, centerY - 9);
+    ctx.lineTo(rightEdge - 12, centerY);
+    ctx.lineTo(rightEdge, centerY + 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
     for (let i = 0; i < reelCount; i++) {
         const rx = startX + i * (reelW + reelGap);
         const sym = simbol[i] || '🐺';
+        const reelSpinning = isSpin && i >= effectiveLocked;
         const matched = !isSpin && isWin && counts[sym] >= 2;
+        const preMatch = nearJackpot && i < 2;
+        const suspenseReel = nearJackpot && i === 2;
         const meta = SLOT_SYMBOL_META[sym] || SLOT_SYMBOL_META['🐺'];
 
         ctx.save();
-        ctx.fillStyle = matched ? 'rgba(46, 204, 113, 0.12)' : 'rgba(255, 255, 255, 0.04)';
+        if (suspenseReel) {
+            ctx.fillStyle = 'rgba(250, 204, 21, 0.11)';
+        } else if (matched || preMatch) {
+            ctx.fillStyle = 'rgba(46, 204, 113, 0.12)';
+        } else if (reelSpinning) {
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.06)';
+        } else {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+        }
         gambarKotakMelengkung(ctx, rx, reelY, reelW, reelH, 18);
         ctx.fill();
-        ctx.lineWidth = matched ? 3 : 1.5;
-        ctx.strokeStyle = matched ? accentHex : 'rgba(255, 255, 255, 0.14)';
+        ctx.lineWidth = matched || preMatch || suspenseReel ? 3 : 1.5;
+        ctx.strokeStyle = suspenseReel
+            ? '#facc15'
+            : matched
+                ? accentHex
+                : preMatch
+                    ? '#facc15'
+                    : reelSpinning
+                        ? 'rgba(56, 189, 248, 0.55)'
+                        : 'rgba(255, 255, 255, 0.16)';
         ctx.stroke();
 
-        // Reel top tag
-        ctx.fillStyle = '#8b91ad';
-        ctx.font = 'bold 12px sans-serif';
+        // Reel top bar
+        ctx.fillStyle = reelSpinning
+            ? (suspenseReel ? '#facc15' : '#38bdf8')
+            : (matched || preMatch ? '#2ecc71' : '#8b91ad');
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(`REEL ${['L', 'T', 'N'][i]}`, rx + 14, reelY + 22);
+        ctx.textAlign = 'right';
+        ctx.fillText(
+            reelSpinning
+                ? (suspenseReel ? 'ALMOST!' : 'SPINNING')
+                : isSpin
+                    ? 'LOCKED'
+                    : matched
+                        ? 'MATCH'
+                        : meta.code,
+            rx + reelW - 14,
+            reelY + 22
+        );
         ctx.textAlign = 'center';
-        ctx.fillText(`REEL ${['L', 'T', 'N'][i]}`, rx + reelW / 2, reelY + 24);
 
-        gambarIkonSlotVektor(ctx, rx + reelW / 2, reelY + 84, sym, matched);
+        // Clipped 3-row rolling drum window
+        ctx.save();
+        gambarKotakMelengkung(ctx, rx + 8, winY, reelW - 16, winH, 12);
+        ctx.clip();
 
-        ctx.fillStyle = matched ? '#ffffff' : meta.accent;
-        ctx.font = 'bold 16px sans-serif';
-        ctx.fillText(meta.code, rx + reelW / 2, reelY + 148);
+        // Drum background
+        ctx.fillStyle = 'rgba(8, 7, 16, 0.85)';
+        ctx.fillRect(rx + 8, winY, reelW - 16, winH);
+
+        // Active center payline band
+        ctx.fillStyle = matched || preMatch
+            ? 'rgba(46, 204, 113, 0.14)'
+            : suspenseReel
+                ? 'rgba(250, 204, 21, 0.12)'
+                : reelSpinning
+                    ? 'rgba(253, 77, 223, 0.08)'
+                    : 'rgba(255, 255, 255, 0.05)';
+        ctx.fillRect(rx + 8, centerY - 34, reelW - 16, 68);
+
+        ctx.strokeStyle = matched || preMatch
+            ? 'rgba(46, 204, 113, 0.55)'
+            : suspenseReel
+                ? 'rgba(250, 204, 21, 0.6)'
+                : 'rgba(255, 255, 255, 0.1)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(rx + 12, centerY - 34);
+        ctx.lineTo(rx + reelW - 12, centerY - 34);
+        ctx.moveTo(rx + 12, centerY + 34);
+        ctx.lineTo(rx + reelW - 12, centerY + 34);
+        ctx.stroke();
+
+        const symIdx = Math.max(0, SLOT_SYMBOLS.indexOf(sym));
+        const prevSym = SLOT_SYMBOLS[(symIdx + SLOT_SYMBOLS.length - 1) % SLOT_SYMBOLS.length];
+        const nextSym = SLOT_SYMBOLS[(symIdx + 1) % SLOT_SYMBOLS.length];
+        const prev2Sym = SLOT_SYMBOLS[(symIdx + SLOT_SYMBOLS.length - 2) % SLOT_SYMBOLS.length];
+
+        if (reelSpinning) {
+            // Fast motion-blur streaks
+            ctx.strokeStyle = suspenseReel ? 'rgba(250, 204, 21, 0.22)' : 'rgba(56, 189, 248, 0.2)';
+            ctx.lineWidth = 2;
+            for (let l = 0; l < 5; l++) {
+                const lx = rx + 26 + l * 40;
+                const ly = winY + ((spinStep * 29 + i * 23 + l * 31) % (winH - 44));
+                ctx.beginPath();
+                ctx.moveTo(lx, ly);
+                ctx.lineTo(lx, ly + 36);
+                ctx.stroke();
+            }
+
+            const spinOffset = [22, -20, 16][(spinStep + i) % 3];
+            const rowStep = 64;
+            const ghostPositions = [
+                { s: prev2Sym, y: centerY - rowStep * 2 + spinOffset, alpha: 0.2 },
+                { s: prevSym, y: centerY - rowStep + spinOffset, alpha: 0.42 },
+                { s: sym, y: centerY + spinOffset, alpha: 0.72 },
+                { s: nextSym, y: centerY + rowStep + spinOffset, alpha: 0.35 }
+            ];
+            for (const g of ghostPositions) {
+                ctx.save();
+                ctx.globalAlpha = g.alpha;
+                gambarIkonSlotVektor(ctx, rx + reelW / 2, g.y, g.s, false, 27, 1.12);
+                ctx.restore();
+            }
+        } else {
+            ctx.save();
+            ctx.globalAlpha = 0.26;
+            gambarIkonSlotVektor(ctx, rx + reelW / 2, centerY - 62, prevSym, false, 21, 1);
+            gambarIkonSlotVektor(ctx, rx + reelW / 2, centerY + 62, nextSym, false, 21, 1);
+            ctx.restore();
+
+            gambarIkonSlotVektor(ctx, rx + reelW / 2, centerY, sym, matched || preMatch, 31, 1);
+        }
+
+        // Top & bottom cylindrical reel shadow vignette
+        const topShade = ctx.createLinearGradient(0, winY, 0, winY + 38);
+        topShade.addColorStop(0, 'rgba(7, 6, 14, 0.92)');
+        topShade.addColorStop(1, 'rgba(7, 6, 14, 0)');
+        ctx.fillStyle = topShade;
+        ctx.fillRect(rx + 8, winY, reelW - 16, 38);
+
+        const botShade = ctx.createLinearGradient(0, winY + winH - 38, 0, winY + winH);
+        botShade.addColorStop(0, 'rgba(7, 6, 14, 0)');
+        botShade.addColorStop(1, 'rgba(7, 6, 14, 0.92)');
+        ctx.fillStyle = botShade;
+        ctx.fillRect(rx + 8, winY + winH - 38, reelW - 16, 38);
+
+        ctx.restore();
         ctx.restore();
     }
 
-    const cardY = 314;
+    const cardY = 334;
     const gap = 16;
     const cardW = (width - 88 - gap * 2) / 3;
     gambarKartuMetrikMiniGame(ctx, 44, cardY, cardW, 70, 'Taruhan', `${formatUang(taruhan)} koin`, '#fd4ddf');
+    const spinStatusText = effectiveLocked === 0
+        ? 'Memutar 3 reel...'
+        : effectiveLocked === 1
+            ? 'Reel 1 terkunci...'
+            : nearJackpot
+                ? '1 reel lagi JACKPOT!'
+                : 'Reel 1 & 2 terkunci...';
     gambarKartuMetrikMiniGame(
         ctx,
         44 + cardW + gap,
@@ -3526,7 +3703,7 @@ function buatGambarSlotHD({ simbol, taruhan, status, payout = 0, streak = 0, xp 
         cardW,
         70,
         isSpin ? 'Status' : 'Payout',
-        isSpin ? 'Memutar gulungan...' : `${formatUang(payout)} koin`,
+        isSpin ? spinStatusText : `${formatUang(payout)} koin`,
         accentHex
     );
     gambarKartuMetrikMiniGame(
@@ -3766,16 +3943,20 @@ function hitungHadiahSlot(simbol, taruhan) {
     return 0;
 }
 
-function buatPayloadSlotV2({ userId, simbol, taruhan, status, payout = 0, streak = 0, xp = 0, bonusStreakKoin = 0, saldoText = null, actionRows = [], ephemeral = false }) {
-    const imageBuffer = buatGambarSlotHD({ simbol, taruhan, status, payout, streak, xp });
+function buatPayloadSlotV2({ userId, simbol, taruhan, status, payout = 0, streak = 0, xp = 0, bonusStreakKoin = 0, saldoText = null, actionRows = [], ephemeral = false, lockedCount = 3, spinStep = 0 }) {
+    const imageBuffer = buatGambarSlotHD({ simbol, taruhan, status, payout, streak, xp, lockedCount, spinStep });
     const isSpin = status === 'spinning';
+    const effectiveLocked = isSpin ? Math.max(0, Math.min(3, Number(lockedCount) || 0)) : 3;
+    const nearJackpot = isSpin && effectiveLocked === 2 && simbol[0] && simbol[0] === simbol[1];
+    const reelPreview = simbol.map((s, idx) => (idx < effectiveLocked ? s : '🌀')).join('  |  ');
     const headerText = isSpin
-        ? `🎰 **<@${userId}> memutar L T N Slots** • Taruhan **${formatUang(taruhan)} koin**`
+        ? `🎰 **<@${userId}> memutar L T N Slots** • Taruhan **${formatUang(taruhan)} koin**\n` +
+          `[  ${reelPreview}  ]  •  ${nearJackpot ? '🔥 *Hampir Jackpot! Menunggu reel terakhir...*' : effectiveLocked === 0 ? '*Semua reel berputar...*' : `*Reel ${effectiveLocked}/3 terkunci...*`}`
         : status === 'jackpot'
-            ? `🎉 **JACKPOT!** <@${userId}> menang **${formatUang(payout)} koin**!`
+            ? `🎉 **JACKPOT!** [ ${simbol.join(' | ')} ] • <@${userId}> menang **${formatUang(payout)} koin**!`
             : status === 'win'
-                ? `✨ <@${userId}> menang **${formatUang(payout)} koin**!`
-                : `💀 **Zonk!** Taruhan **${formatUang(taruhan)} koin** milik <@${userId}> hangus.`;
+                ? `✨ [ ${simbol.join(' | ')} ] • <@${userId}> menang **${formatUang(payout)} koin**!`
+                : `💀 **Zonk!** [ ${simbol.join(' | ')} ] • Taruhan **${formatUang(taruhan)} koin** milik <@${userId}> hangus.`;
 
     const footerParts = [];
     if (!isSpin) {
@@ -3784,7 +3965,7 @@ function buatPayloadSlotV2({ userId, simbol, taruhan, status, payout = 0, streak
         if (saldoText) footerParts.push(`💰 Saldo: **${saldoText}**`);
     }
     return buatPayloadMiniGameV2({
-        accentColor: warnaStatusV2(status),
+        accentColor: nearJackpot ? V2_COLOR_WARN : warnaStatusV2(status),
         headerText,
         imageBuffer,
         imageName: 'slot-card.png',
@@ -3792,6 +3973,23 @@ function buatPayloadSlotV2({ userId, simbol, taruhan, status, payout = 0, streak
         actionRows,
         ephemeral
     });
+}
+
+async function jalankanSpinSlotV2({ userId, taruhan, ephemeral = false, kirimAwal, editFrame }) {
+    const hasil = acakSimbolSlot();
+    const frame0 = acakSimbolSlot();
+    await kirimAwal(buatPayloadSlotV2({ userId, simbol: frame0, taruhan, status: 'spinning', lockedCount: 0, spinStep: 0, ephemeral }));
+
+    await jeda(520);
+    const frame1 = [hasil[0], acakSimbolSlot()[0], acakSimbolSlot()[1]];
+    await editFrame(buatPayloadSlotV2({ userId, simbol: frame1, taruhan, status: 'spinning', lockedCount: 1, spinStep: 1, ephemeral }));
+
+    await jeda(520);
+    const frame2 = [hasil[0], hasil[1], acakSimbolSlot()[2]];
+    await editFrame(buatPayloadSlotV2({ userId, simbol: frame2, taruhan, status: 'spinning', lockedCount: 2, spinStep: 2, ephemeral }));
+
+    await jeda(hasil[0] === hasil[1] ? 680 : 520);
+    return hasil;
 }
 
 function buatPayloadCoinflipV2({ userId, taruhan, status, payout = 0, streak = 0, xp = 0, bonusStreakKoin = 0, spinStep = 0, saldoText = null, actionRows = [], ephemeral = false }) {
@@ -4245,13 +4443,13 @@ async function jalankanGameUI(interaction, { game, userId, taruhan, jumlahBom = 
                 ephemeral: editEphemeral
             });
         } else if (game === 'slot') {
-            const hasil = acakSimbolSlot();
-            await interaction.editReply(buatPayloadSlotV2({ userId, simbol: acakSimbolSlot(), taruhan, status: 'spinning', ephemeral: editEphemeral }));
-            for (let step = 0; step < 2; step++) {
-                await jeda(400);
-                const frame = hasil.map((s, idx) => (idx <= step ? s : acakSimbolSlot()[0]));
-                await interaction.editReply(buatPayloadSlotV2({ userId, simbol: frame, taruhan, status: 'spinning', ephemeral: editEphemeral }));
-            }
+            const hasil = await jalankanSpinSlotV2({
+                userId,
+                taruhan,
+                ephemeral: editEphemeral,
+                kirimAwal: payload => interaction.editReply(payload),
+                editFrame: payload => interaction.editReply(payload)
+            });
             const hadiahDasar = hitungHadiahSlot(hasil, taruhan);
             const infoHasil = await selesaikanHasilMiniGame({
                 member: memberGame,
@@ -7469,13 +7667,15 @@ async function prosesPesan(message) {
         let taruhanDiselesaikan = false;
         let pesanSlot = null;
         try {
-            const hasilSlot = acakSimbolSlot();
-            pesanSlot = await message.reply(buatPayloadSlotV2({ userId, simbol: acakSimbolSlot(), taruhan, status: 'spinning' }));
-            for (let step = 0; step < 2; step++) {
-                await jeda(400);
-                const frame = hasilSlot.map((s, idx) => (idx <= step ? s : acakSimbolSlot()[0]));
-                await pesanSlot.edit(buatPayloadSlotV2({ userId, simbol: frame, taruhan, status: 'spinning' }));
-            }
+            const hasilSlot = await jalankanSpinSlotV2({
+                userId,
+                taruhan,
+                kirimAwal: async payload => {
+                    pesanSlot = await message.reply(payload);
+                    return pesanSlot;
+                },
+                editFrame: payload => pesanSlot.edit(payload)
+            });
 
             const hadiahDasar = hitungHadiahSlot(hasilSlot, taruhan);
             const infoHasil = await selesaikanHasilMiniGame({
@@ -9063,13 +9263,12 @@ client.on('interactionCreate', async interaction => {
                     actionRows: tombolMainLagi(ownerId, 'cf', taruhan)
                 });
             } else if (game === 'slot') {
-                const hasil = acakSimbolSlot();
-                await kirimAwalV2(buatPayloadSlotV2({ userId: ownerId, simbol: acakSimbolSlot(), taruhan, status: 'spinning' }));
-                for (let step = 0; step < 2; step++) {
-                    await jeda(400);
-                    const frame = hasil.map((s, idx) => (idx <= step ? s : acakSimbolSlot()[0]));
-                    await interaction.editReply(buatPayloadSlotV2({ userId: ownerId, simbol: frame, taruhan, status: 'spinning' }));
-                }
+                const hasil = await jalankanSpinSlotV2({
+                    userId: ownerId,
+                    taruhan,
+                    kirimAwal: payload => kirimAwalV2(payload),
+                    editFrame: payload => interaction.editReply(payload)
+                });
                 const hadiahDasar = hitungHadiahSlot(hasil, taruhan);
                 const infoHasil = await selesaikanHasilMiniGame({
                     member: memberReplay,
