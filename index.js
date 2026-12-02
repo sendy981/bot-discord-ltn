@@ -61,7 +61,14 @@ const {
     LabelBuilder,
     FileUploadBuilder,
     TextInputBuilder,
-    TextInputStyle
+    TextInputStyle,
+    ContainerBuilder,
+    TextDisplayBuilder,
+    MediaGalleryBuilder,
+    MediaGalleryItemBuilder,
+    SeparatorBuilder,
+    SeparatorSpacingSize,
+    MessageFlags
 } = require('discord.js');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const { buatGambarWelcome } = require('./welcome-image');
@@ -184,7 +191,7 @@ const client = new Client({
         ...(Sweepers?.archivedThreadSweepFilter ? {
             threads: {
                 interval: 1800,
-                filter: Sweepers.archivedThreadSweepFilter({ lifetime: 3600 })
+                filter: Sweepers.archivedThreadSweepFilter(3600)
             }
         } : {})
     },
@@ -240,6 +247,7 @@ const mentionBotCooldowns = new Map();
 const afkNotifCooldowns = new Map();
 const reminderTimers = new Map();
 let memoryMaintenanceInterval = null;
+let voiceXpInterval = null;
 const formatUang = jumlah => new Intl.NumberFormat('id-ID').format(jumlah);
 const saldoTidakTerbatas = userId => userId === BOT_OWNER_ID;
 const tampilkanSaldo = (userId, saldo) => saldoTidakTerbatas(userId) ? '♾️ Unlimited' : `${formatUang(saldo)} koin`;
@@ -255,7 +263,7 @@ function cukupSaldo(uangData, userId, jumlah) {
 const jeda = durasi => new Promise(resolve => setTimeout(resolve, durasi));
 const musicQueues = new Map();
 const monitoredVoiceConnections = new WeakSet();
-const MUSIC_COMMANDS = new Set(['play', 'pause', 'resume', 'skip', 'stop', 'queue', 'volume', 'loop', 'autoplay', 'panel']);
+const MUSIC_COMMANDS = new Set(['play', 'pause', 'resume', 'skip', 'stop', 'queue', 'shuffle', 'fav', 'favorit', 'volume', 'loop', 'autoplay', 'panel']);
 let youtubeClientPromise;
 
 async function ambilClientYouTube() {
@@ -502,8 +510,16 @@ const voicePanelActions = [
     ['claim', 'CLAIM', '👑'],
     ['transfer', 'TRANSFER', '🔁'],
     ['reset', 'RESET', '⚙️'],
-    ['delete', 'DELETE', '🗑️']
+    ['delete', 'DELETE', '🗑️'],
+    ['preset', 'PRESET', '🎛️']
 ];
+
+const VOICE_ROOM_PRESETS = Object.freeze({
+    gaming: { id: 'gaming', label: 'Gaming Squad', emoji: '🎮', prefix: '🎮 Gaming', limit: 5, locked: false, bitrate: 64000, deskripsi: 'Batas 5 orang, terbuka untuk squad' },
+    chill: { id: 'chill', label: 'Chill & Musik', emoji: '🎵', prefix: '🎵 Chill', limit: 10, locked: false, bitrate: 96000, deskripsi: 'Batas 10 orang, audio jernih, terbuka' },
+    focus: { id: 'focus', label: 'Belajar / Fokus', emoji: '📚', prefix: '📚 Fokus', limit: 4, locked: true, bitrate: 64000, deskripsi: 'Batas 4 orang, terkunci (invite/trust)' },
+    duo: { id: 'duo', label: 'Duo Privat', emoji: '🫶', prefix: '🫶 Duo', limit: 2, locked: true, bitrate: 64000, deskripsi: 'Batas 2 orang, terkunci untuk berdua' }
+});
 
 function buatBarisTombolPanelVoice(customId) {
     const rows = [];
@@ -514,11 +530,25 @@ function buatBarisTombolPanelVoice(customId) {
                     .setCustomId(customId(action))
                     .setLabel(label)
                     .setEmoji(emoji)
-                    .setStyle(action === 'delete' ? ButtonStyle.Danger : ButtonStyle.Secondary)
+                    .setStyle(action === 'delete' ? ButtonStyle.Danger : action === 'preset' ? ButtonStyle.Primary : ButtonStyle.Secondary)
             )
         ));
     }
     return rows;
+}
+
+function buatMenuPresetVoice(roomId, ownerId) {
+    return new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+            .setCustomId(`tempvoice-preset:${roomId}:${ownerId}`)
+            .setPlaceholder('Pilih preset konfigurasi voice room...')
+            .addOptions(Object.values(VOICE_ROOM_PRESETS).map(preset => ({
+                label: preset.label,
+                value: preset.id,
+                description: preset.deskripsi,
+                emoji: preset.emoji
+            })))
+    );
 }
 
 function buatPanelVoice(room, ownerId) {
@@ -527,7 +557,7 @@ function buatPanelVoice(room, ownerId) {
         .setTitle('Voice Control Interface')
         .setDescription('Kelola voice sementara Anda menggunakan tombol di bawah ini.\n' +
             `Channel: **${room.name}** • Pemilik: <@${ownerId}>\n` +
-            'Untuk aksi anggota, cari nama lalu pilih dari menu Discord.');
+            'Gunakan **🎛️ PRESET** untuk mode cepat (Gaming, Chill, Fokus, Duo) atau cari anggota lewat menu Discord.');
     return {
         embeds: [embed],
         components: buatBarisTombolPanelVoice(action => `tempvoice:${action}:${room.id}`)
@@ -698,28 +728,32 @@ const HELP_COMMANDS = Object.freeze([
     { audience: 'public', category: 'ekonomi', usage: '`ltn daily`', description: 'klaim hadiah harian.' },
     { audience: 'public', category: 'ekonomi', usage: '`ltn top` / `ltn leaderboard`', description: 'lihat papan saldo server.' },
     { audience: 'public', category: 'ekonomi', usage: '`ltn profil`', description: 'buka dashboard privat; `ltn profile @anggota` melihat profil publik.' },
-    { audience: 'public', category: 'ekonomi', usage: '`ltn rank [@anggota]`', description: 'lihat Rank Card bergambar, peringkat level server, dan hadiah role.' },
+    { audience: 'public', category: 'ekonomi', usage: '`ltn rank [@anggota]`', description: 'lihat Rank Card bergambar, peringkat level server, tema custom, dan hadiah role.' },
     { audience: 'public', category: 'ekonomi', usage: '`ltn work`', description: 'kerja shift interaktif berbasis tombol untuk mendapat koin & bonus EXP.' },
+    { audience: 'public', category: 'ekonomi', usage: '`ltn quest` / `ltn misi`', description: 'lihat & klaim hadiah misi harian untuk koin & EXP ekstra.' },
     { audience: 'public', category: 'ekonomi', usage: '`ltn history [@anggota]` / `ltn riwayat [@anggota]`', description: 'lihat riwayat transaksi dan permainan.' },
     { audience: 'public', category: 'ekonomi', usage: '`ltn send @anggota <jumlah/all>`', description: 'transfer koin; alias `pay` dan `transfer`.' },
     { audience: 'public', category: 'ekonomi', usage: '`ltn pray @anggota` / `ltn curse @anggota`', description: 'aksi dengan cooldown.' },
-    { audience: 'public', category: 'ekonomi', usage: '`ltn shop` / `ltn toko`', description: 'lihat toko.' },
-    { audience: 'public', category: 'ekonomi', usage: '`ltn buy <barang> [jumlah]` / `ltn beli <barang> [jumlah]`', description: 'beli item.' },
-    { audience: 'public', category: 'ekonomi', usage: '`ltn inventory` / `ltn inv` / `ltn tas`', description: 'lihat inventory.' },
-    { audience: 'public', category: 'ekonomi', usage: '`ltn use umpan` / `ltn pakai umpan`', description: 'pasang umpan untuk perburuan berikutnya.' },
-    { audience: 'public', category: 'ekonomi', usage: '`ltn hunt`', description: 'berburu hewan.' },
-    { audience: 'public', category: 'ekonomi', usage: '`ltn zoo`', description: 'lihat koleksi hewan.' },
-    { audience: 'public', category: 'ekonomi', usage: '`ltn sell all`', description: 'jual semua hewan.' },
+    { audience: 'public', category: 'ekonomi', usage: '`ltn shop` / `ltn toko`', description: 'buka toko server interaktif untuk membeli item & booster.' },
+    { audience: 'public', category: 'ekonomi', usage: '`ltn buy <barang> [jumlah]` / `ltn beli <barang> [jumlah]`', description: 'beli item toko.' },
+    { audience: 'public', category: 'ekonomi', usage: '`ltn inventory` / `ltn inv` / `ltn tas`', description: 'lihat & gunakan item di inventory secara interaktif.' },
+    { audience: 'public', category: 'ekonomi', usage: '`ltn use <item>` / `ltn pakai <item>`', description: 'gunakan item (`umpan`, `xpboost`, atau `peti`).' },
+    { audience: 'public', category: 'ekonomi', usage: '`ltn hunt`', description: 'berburu hewan & raih EXP; Umpan Hoki membuka peluang tangkapan ganda.' },
+    { audience: 'public', category: 'ekonomi', usage: '`ltn zoo`', description: 'buka panel koleksi zoo, jual duplikat, & pasang umpan.' },
+    { audience: 'public', category: 'ekonomi', usage: '`ltn dex` / `ltn ensiklopedia`', description: 'lihat ensiklopedia spesies hewan & milestone hadiah koin/EXP.' },
+    { audience: 'public', category: 'ekonomi', usage: '`ltn sell all` / `ltn sell duplikat`', description: 'jual semua hewan atau jual duplikatnya saja.' },
 
-    { audience: 'public', category: 'game', usage: '`ltn cf <jumlah/all>` / `ltn coinflip <jumlah/all>`', description: 'main coinflip otomatis; menang mendapat 2× taruhan.' },
-    { audience: 'public', category: 'game', usage: '`ltn s <jumlah/all>` / `ltn sl <jumlah/all>` / `ltn slot <jumlah/all>`', description: 'Animal Slot dengan simbol L/T/N, uang, dan hewan.' },
-    { audience: 'public', category: 'game', usage: '`ltn mn <jumlah/all> [bom 1-8]` / `ltn mines <jumlah/all> [bom 1-8]`', description: 'main Mines.' },
-    { audience: 'public', category: 'game', usage: '`ltn gb <jumlah/all>` / `ltn gamble <jumlah/all>`', description: 'main adu angka.' },
+    { audience: 'public', category: 'game', usage: '`ltn cf <jumlah/all>` / `ltn coinflip <jumlah/all>`', description: 'main coinflip 50/50 dengan bonus streak & EXP.' },
+    { audience: 'public', category: 'game', usage: '`ltn s <jumlah/all>` / `ltn sl <jumlah/all>` / `ltn slot <jumlah/all>`', description: 'Animal Slot dengan bonus streak & EXP.' },
+    { audience: 'public', category: 'game', usage: '`ltn mn <jumlah/all> [bom 1-8]` / `ltn mines <jumlah/all> [bom 1-8]`', description: 'main Mines dengan bonus streak & EXP.' },
+    { audience: 'public', category: 'game', usage: '`ltn gb <jumlah/all>` / `ltn gamble <jumlah/all>`', description: 'main adu angka dengan bonus streak & EXP.' },
 
     { audience: 'public', category: 'musik', usage: '`ltn play <URL/judul>`', description: 'putar YouTube, cari lagu, atau masukkan tautan track/album/playlist Spotify.' },
     { audience: 'public', category: 'musik', usage: '`ltn pause` / `ltn resume`', description: 'jeda atau lanjutkan pemutaran.' },
     { audience: 'public', category: 'musik', usage: '`ltn skip` / `ltn stop`', description: 'lewati lagu atau hentikan pemutaran dan keluar dari voice.' },
     { audience: 'public', category: 'musik', usage: '`ltn queue`', description: 'lihat lagu yang sedang diputar dan antrean.' },
+    { audience: 'public', category: 'musik', usage: '`ltn shuffle`', description: 'acak urutan lagu di dalam antrean.' },
+    { audience: 'public', category: 'musik', usage: '`ltn fav` / `ltn favorit`', description: 'buka daftar lagu favorit pribadi & putar langsung.' },
     { audience: 'public', category: 'musik', usage: '`ltn volume <1-100>`', description: 'atur volume pemutar; tombol Set Volume pada panel membuka pengaturan volume.' },
     { audience: 'public', category: 'musik', usage: '`ltn loop [on/off]` / `ltn autoplay [on/off]`', description: 'aktifkan ulang lagu atau putar rekomendasi YouTube setelah antrean habis.' },
     { audience: 'public', category: 'musik', usage: '`ltn panel`', description: 'tampilkan ulang panel pemutar musik di channel ini.' },
@@ -899,6 +933,73 @@ async function cariTrackMusik(input, requestedBy) {
     return [track];
 }
 
+const MAX_FAVORITE_TRACKS = 25;
+const MUSIC_IDLE_LEAVE_MS = 3 * 60 * 1000;
+
+function batalkanIdleMusik(state) {
+    if (state?.idleTimer) {
+        clearTimeout(state.idleTimer);
+        state.idleTimer = null;
+    }
+}
+
+function jadwalkanIdleMusik(state, reason = 'idle') {
+    if (!state || !state.connection) return;
+    batalkanIdleMusik(state);
+    state.idleTimer = setTimeout(async () => {
+        state.idleTimer = null;
+        if (!state.connection || state.stopping) return;
+        const connChannelId = state.connection.joinConfig?.channelId;
+        const guild = client.guilds.cache.get(state.guildId);
+        const channel = connChannelId && guild ? guild.channels.cache.get(connChannelId) : null;
+        const humanCount = channel?.members
+            ? [...channel.members.values()].filter(m => m?.user && !m.user.bot).length
+            : 0;
+        const sedangIdle = !state.current && !state.starting && state.queue.length === 0;
+        if (reason === 'empty' ? humanCount > 0 : (!sedangIdle && humanCount > 0)) return;
+        await jalankanAksiMusik(state, 'stop');
+        await perbaruiPanelMusik(state);
+        if (state.textChannel) {
+            state.textChannel.send(
+                humanCount === 0
+                    ? '⏹️ Bot keluar otomatis karena voice channel kosong selama 3 menit.'
+                    : '⏹️ Bot keluar otomatis karena pemutar musik idle selama 3 menit.'
+            ).catch(() => {});
+        }
+    }, MUSIC_IDLE_LEAVE_MS);
+    if (typeof state.idleTimer.unref === 'function') state.idleTimer.unref();
+}
+
+function buatPayloadFavoritMusik(guildId, userId, pemain, note = null) {
+    const favs = Array.isArray(pemain.favoriteTracks) ? pemain.favoriteTracks : [];
+    const deskripsi = favs.length
+        ? favs.slice(0, 15).map((t, i) => `**${i + 1}.** [${amanUntukTeksDiscord(t.title)}](${t.sourceUrl}) — ${amanUntukTeksDiscord(t.artist || 'YouTube')} (${formatDurasiMusik(t.duration)})`).join('\n')
+        : 'Belum ada lagu favorit. Tekan tombol **💜 Like** pada panel musik saat lagu diputar!';
+
+    const embed = new EmbedBuilder()
+        .setColor(THEME_COLOR)
+        .setTitle(`⭐ Playlist Favorit Pribadi (${favs.length}/${MAX_FAVORITE_TRACKS})`)
+        .setDescription(`${note ? `> ${note}\n\n` : ''}${deskripsi.slice(0, 3800)}`)
+        .setFooter({ text: 'Pilih lagu dari menu di bawah untuk langsung memutar / menambahkan ke antrean' })
+        .setTimestamp();
+
+    const rows = [];
+    if (favs.length > 0) {
+        rows.push(new ActionRowBuilder().addComponents(
+            new StringSelectMenuBuilder()
+                .setCustomId(`music-fav-play:${guildId}:${userId}`)
+                .setPlaceholder('Putar / antrekan lagu favorit...')
+                .addOptions(favs.slice(0, MAX_FAVORITE_TRACKS).map((t, idx) => ({
+                    label: String(t.title || `Lagu ${idx + 1}`).slice(0, 100),
+                    value: String(idx),
+                    description: `${t.artist || 'YouTube'} • ${formatDurasiMusik(t.duration)}`.slice(0, 100),
+                    emoji: '🎵'
+                })))
+        ));
+    }
+    return { embeds: [embed], components: rows };
+}
+
 function buatStateMusik(guildId) {
     const player = createAudioPlayer({
         behaviors: { noSubscriber: NoSubscriberBehavior.Pause }
@@ -917,7 +1018,8 @@ function buatStateMusik(guildId) {
         autoplay: false,
         starting: false,
         skipping: false,
-        stopping: false
+        stopping: false,
+        idleTimer: null
     };
     player.on(AudioPlayerStatus.Idle, () => {
         if (!state.stopping) void mulaiTrackBerikutnya(state);
@@ -978,7 +1080,13 @@ function buatPanelMusik(state) {
             .setLabel('Stop')
             .setEmoji('⏹️')
             .setStyle(ButtonStyle.Secondary)
-            .setDisabled(!track && !state.queue.length)
+            .setDisabled(!track && !state.queue.length),
+        new ButtonBuilder()
+            .setCustomId('music:shuffle')
+            .setLabel('Shuffle')
+            .setEmoji('🔀')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(state.queue.length < 2)
     );
     const playbackOptions = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
@@ -992,20 +1100,25 @@ function buatPanelMusik(state) {
             .setLabel(state.loop ? 'Loop On' : 'Loop Off')
             .setEmoji('🔁')
             .setStyle(state.loop ? ButtonStyle.Primary : ButtonStyle.Secondary)
-            .setDisabled(!track)
-    );
-    const extraControls = new ActionRowBuilder().addComponents(
+            .setDisabled(!track),
         new ButtonBuilder()
             .setCustomId('music:autoplay')
             .setLabel(state.autoplay ? 'Autoplay On' : 'Autoplay Off')
-            .setEmoji('🔀')
-            .setStyle(state.autoplay ? ButtonStyle.Primary : ButtonStyle.Secondary),
+            .setEmoji('♾️')
+            .setStyle(state.autoplay ? ButtonStyle.Primary : ButtonStyle.Secondary)
+    );
+    const extraControls = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
             .setCustomId('music:like')
-            .setLabel('Like')
+            .setLabel('Like & Simpan')
             .setEmoji('💜')
             .setStyle(ButtonStyle.Secondary)
-            .setDisabled(!track)
+            .setDisabled(!track),
+        new ButtonBuilder()
+            .setCustomId('music:favs')
+            .setLabel('Favorit Saya')
+            .setEmoji('⭐')
+            .setStyle(ButtonStyle.Primary)
     );
     return { embeds: [embed], components: [controls, playbackOptions, extraControls] };
 }
@@ -1060,10 +1173,12 @@ async function mulaiTrackBerikutnya(state) {
         if (!track) {
             state.current = null;
             state.currentStream = null;
+            jadwalkanIdleMusik(state, 'idle');
             await perbaruiPanelMusik(state);
             return;
         }
 
+        batalkanIdleMusik(state);
         state.current = track;
         const client = await ambilClientYouTube();
         const info = await client.getInfo(track.playUrl);
@@ -1185,6 +1300,7 @@ async function jalankanAksiMusik(state, action, input = '') {
         return '⏭️ Lagu dilewati.';
     }
     if (action === 'stop') {
+        batalkanIdleMusik(state);
         state.stopping = true;
         const stream = state.currentStream;
         state.currentStream = null;
@@ -1200,6 +1316,14 @@ async function jalankanAksiMusik(state, action, input = '') {
         state.stopping = false;
         return '⏹️ Pemutaran dihentikan dan bot keluar dari voice channel.';
     }
+    if (action === 'shuffle') {
+        if (state.queue.length < 2) return 'ℹ️ Minimal butuh 2 lagu di antrean untuk diacak.';
+        for (let i = state.queue.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [state.queue[i], state.queue[j]] = [state.queue[j], state.queue[i]];
+        }
+        return `🔀 **${state.queue.length} lagu** di antrean berhasil diacak!`;
+    }
     if (action === 'volume') {
         const volume = Number(input);
         if (!Number.isInteger(volume) || volume < 1 || volume > 100) return 'Gunakan volume antara 1 sampai 100.';
@@ -1213,7 +1337,7 @@ async function jalankanAksiMusik(state, action, input = '') {
         if (normalized && !['on', 'off'].includes(normalized)) return `Gunakan \`on\` atau \`off\` untuk ${action}.`;
         const key = action === 'loop' ? 'loop' : 'autoplay';
         state[key] = normalized ? normalized === 'on' : !state[key];
-        return `${action === 'loop' ? '🔁 Loop' : '🔀 Autoplay'} ${state[key] ? 'diaktifkan' : 'dinonaktifkan'}.`;
+        return `${action === 'loop' ? '🔁 Loop' : '♾️ Autoplay'} ${state[key] ? 'diaktifkan' : 'dinonaktifkan'}.`;
     }
     return null;
 }
@@ -1223,6 +1347,11 @@ async function prosesCommandMusik(message, command, args) {
         return message.reply('⚠️ Pemutar musik hanya dapat digunakan di dalam server Discord.');
     }
     const input = args.join(' ').trim();
+    if (command === 'fav' || command === 'favorit') {
+        const serverData = ambilDataServer(message.guild.id);
+        const pemain = ambilDataPemain(serverData, message.author.id, message.guild.id);
+        return message.reply(buatPayloadFavoritMusik(message.guild.id, message.author.id, pemain));
+    }
     if (command === 'panel') {
         const state = ambilStateMusik(message.guild.id);
         const previousMessage = state.playerMessage;
@@ -1265,6 +1394,7 @@ async function prosesCommandMusik(message, command, args) {
         } catch (error) {
             return message.reply(`❌ ${error.message}`);
         }
+        batalkanIdleMusik(state);
         state.textChannel = message.channel;
         const posisiPertama = state.queue.length + (state.current || state.starting ? 2 : 1);
         state.queue.push(...tracks);
@@ -1295,7 +1425,7 @@ async function prosesCommandMusik(message, command, args) {
         return message.reply('🔊 Kamu harus berada di voice channel yang sama dengan bot untuk mengontrol pemutar musik.');
     }
     if (command === 'pause' || command === 'resume' || command === 'skip' || command === 'stop' ||
-        command === 'volume' || command === 'loop' || command === 'autoplay') {
+        command === 'volume' || command === 'loop' || command === 'autoplay' || command === 'shuffle') {
         const result = await jalankanAksiMusik(state, command, input);
         await perbaruiPanelMusik(state);
         return message.reply(result || 'Command musik tidak dikenal.');
@@ -1304,24 +1434,62 @@ async function prosesCommandMusik(message, command, args) {
 }
 
 async function prosesTombolMusik(interaction) {
+    const action = interaction.customId.slice('music:'.length);
+    if (action === 'favs') {
+        if (!interaction.guild) {
+            await interaction.reply({ content: 'ℹ️ Playlist favorit hanya tersedia di dalam server.', ephemeral: true });
+            return;
+        }
+        const serverData = ambilDataServer(interaction.guild.id);
+        const pemain = ambilDataPemain(serverData, interaction.user.id, interaction.guild.id);
+        await interaction.reply({
+            ...buatPayloadFavoritMusik(interaction.guild.id, interaction.user.id, pemain),
+            ephemeral: true
+        });
+        return;
+    }
+
     const state = interaction.guild ? musicQueues.get(interaction.guild.id) : null;
     if (!state) {
         await interaction.reply({ content: 'ℹ️ Belum ada pemutar musik aktif di server ini.', ephemeral: true });
         return;
     }
 
-    const action = interaction.customId.slice('music:'.length);
     if (action === 'like') {
         try {
             await interaction.deferReply({ ephemeral: true });
-            await interaction.message.react('💜');
-            await interaction.editReply('💜 Lagu ditandai suka.');
+            const track = state.current;
+            let infoSimpan = '💜 Lagu ditandai suka.';
+            if (track && interaction.guild) {
+                const serverData = ambilDataServer(interaction.guild.id);
+                const pemain = ambilDataPemain(serverData, interaction.user.id, interaction.guild.id);
+                const exists = pemain.favoriteTracks.some(item => item.sourceUrl === track.sourceUrl);
+                if (!exists) {
+                    pemain.favoriteTracks.unshift({
+                        title: track.title,
+                        artist: track.artist,
+                        sourceUrl: track.sourceUrl,
+                        playUrl: track.playUrl,
+                        duration: track.duration,
+                        platform: track.platform
+                    });
+                    if (pemain.favoriteTracks.length > MAX_FAVORITE_TRACKS) {
+                        pemain.favoriteTracks.length = MAX_FAVORITE_TRACKS;
+                    }
+                    simpanOwoState();
+                    infoSimpan = `💜 **${amanUntukTeksDiscord(track.title)}** disimpan ke daftar Favorit (${pemain.favoriteTracks.length}/${MAX_FAVORITE_TRACKS})!`;
+                } else {
+                    infoSimpan = `💜 **${amanUntukTeksDiscord(track.title)}** sudah ada di daftar Favorit kamu.`;
+                }
+            }
+            await interaction.message.react('💜').catch(() => {});
+            await interaction.editReply(infoSimpan);
         } catch (error) {
             console.error('Gagal menambahkan reaksi suka pada lagu:', error);
             if (interaction.deferred || interaction.replied) {
-                await interaction.editReply('⚠️ Saya tidak dapat menambahkan reaksi. Periksa izin Add Reactions.');
+                await interaction.editReply('⚠️ Lagu gagal disimpan ke favorit.').catch(() => {});
             } else {
-                await interaction.reply({ content: '⚠️ Saya tidak dapat menambahkan reaksi. Periksa izin Add Reactions.', ephemeral: true });
+                await interaction.reply({ content: '⚠️ Lagu gagal disimpan ke favorit.', ephemeral: true }).catch(() => {});
             }
         }
         return;
@@ -1525,6 +1693,20 @@ function ambilDataPemain(server, userId, guildId) {
     if (!Number.isSafeInteger(pemain.level) || pemain.level < 0) pemain.level = 0;
     if (!Number.isSafeInteger(pemain.xp) || pemain.xp < 0) pemain.xp = 0;
     if (!Number.isSafeInteger(pemain.lastWork) || pemain.lastWork < 0) pemain.lastWork = 0;
+    if (!Number.isFinite(pemain.xpBoostUntil) || pemain.xpBoostUntil < 0) pemain.xpBoostUntil = 0;
+    if (typeof pemain.rankTheme !== 'string' || !RANK_THEMES[pemain.rankTheme]) pemain.rankTheme = 'pink';
+    if (!Array.isArray(pemain.unlockedThemes)) pemain.unlockedThemes = ['pink'];
+    if (!pemain.unlockedThemes.includes('pink')) pemain.unlockedThemes.unshift('pink');
+    if (!Array.isArray(pemain.zooDex)) {
+        pemain.zooDex = Object.entries(pemain.zoo)
+            .filter(([, jml]) => Number.isSafeInteger(jml) && jml > 0)
+            .map(([nama]) => nama);
+    }
+    if (!Array.isArray(pemain.zooMilestones)) pemain.zooMilestones = [];
+    if (!Number.isSafeInteger(pemain.gameWinStreak) || pemain.gameWinStreak < 0) pemain.gameWinStreak = 0;
+    if (!Number.isSafeInteger(pemain.bestGameStreak) || pemain.bestGameStreak < 0) pemain.bestGameStreak = 0;
+    if (!Array.isArray(pemain.favoriteTracks)) pemain.favoriteTracks = [];
+    if (!Number.isFinite(pemain.lastTempVoiceXpAt) || pemain.lastTempVoiceXpAt < 0) pemain.lastTempVoiceXpAt = 0;
     if (pemain.afk !== undefined && pemain.afk !== null) {
         if (typeof pemain.afk !== 'object' || typeof pemain.afk.reason !== 'string' || !Number.isFinite(pemain.afk.since)) {
             delete pemain.afk;
@@ -1839,7 +2021,7 @@ function buatPayloadKesehatanOwner({ note = null } = {}) {
     }
 
     const embed = new EmbedBuilder()
-        .setColor(0x2b2d31)
+        .setColor(THEME_COLOR)
         .setTitle('🛠️ Panel Kesehatan Bot (Owner)')
         .setDescription(note ? `> ${note}\n\nPantauan resource Node.js Yuelhost, cache memori, dan penyimpanan async.` : 'Pantauan resource Node.js Yuelhost, cache memori, dan penyimpanan async.')
         .addFields(
@@ -2092,8 +2274,407 @@ const HEWAN = [
 ];
 
 const ITEM_TOKO = {
-    umpan: { nama: 'Umpan Hoki', harga: 500, deskripsi: 'Meningkatkan peluang menemukan hewan langka pada perburuan berikutnya.' }
+    umpan: { nama: 'Umpan Hoki', emoji: '🪤', harga: 500, deskripsi: 'Meningkatkan peluang menemukan hewan langka pada perburuan berikutnya.' },
+    xpboost: { nama: 'Booster XP 2x', emoji: '⚡', harga: 15000, deskripsi: 'Menggandakan semua perolehan EXP (chat, work, voice) selama 1 jam.' },
+    peti: { nama: 'Peti Misteri', emoji: '🎁', harga: 25000, deskripsi: 'Buka untuk hadiah acak: 10.000–75.000 koin, Umpan Hoki, atau Booster XP.' },
+    streakshield: { nama: 'Pelindung Streak', emoji: '🛡️', harga: 10000, deskripsi: 'Otomatis melindungi Daily Streak agar tidak tereset saat terlewat 1 hari.' }
 };
+
+const RANK_THEMES = Object.freeze({
+    pink: {
+        id: 'pink',
+        name: 'Default Pink',
+        emoji: '🩷',
+        price: 0,
+        accent: '#fd4ddf',
+        accentLight: '#ff94ef',
+        border: 'rgba(253, 77, 223, 0.5)',
+        badgeBorder: 'rgba(253, 77, 223, 0.6)',
+        glow1: 'rgba(253, 77, 223, 0.28)',
+        glow2: 'rgba(139, 92, 246, 0.24)',
+        bg1: '#10121c',
+        bg2: '#19172a',
+        bg3: '#22152d',
+        chipBg: 'rgba(253, 77, 223, 0.16)',
+        chipBorder: 'rgba(253, 77, 223, 0.45)',
+        chipText: '#f9a8f0',
+        badgeText: '#120f1d'
+    },
+    cyan: {
+        id: 'cyan',
+        name: 'Cyber Cyan',
+        emoji: '🩵',
+        price: 20000,
+        accent: '#38bdf8',
+        accentLight: '#7dd3fc',
+        border: 'rgba(56, 189, 248, 0.55)',
+        badgeBorder: 'rgba(56, 189, 248, 0.65)',
+        glow1: 'rgba(56, 189, 248, 0.28)',
+        glow2: 'rgba(59, 130, 246, 0.24)',
+        bg1: '#0b1320',
+        bg2: '#0f1c2e',
+        bg3: '#13243b',
+        chipBg: 'rgba(56, 189, 248, 0.16)',
+        chipBorder: 'rgba(56, 189, 248, 0.45)',
+        chipText: '#bae6fd',
+        badgeText: '#082f49'
+    },
+    emerald: {
+        id: 'emerald',
+        name: 'Emerald Forest',
+        emoji: '💚',
+        price: 25000,
+        accent: '#2ecc71',
+        accentLight: '#6ee7b7',
+        border: 'rgba(46, 204, 113, 0.55)',
+        badgeBorder: 'rgba(46, 204, 113, 0.65)',
+        glow1: 'rgba(46, 204, 113, 0.26)',
+        glow2: 'rgba(16, 185, 129, 0.22)',
+        bg1: '#0c1814',
+        bg2: '#10241d',
+        bg3: '#132d23',
+        chipBg: 'rgba(46, 204, 113, 0.16)',
+        chipBorder: 'rgba(46, 204, 113, 0.45)',
+        chipText: '#a7f3d0',
+        badgeText: '#052e16'
+    },
+    sunset: {
+        id: 'sunset',
+        name: 'Crimson Sunset',
+        emoji: '🧡',
+        price: 30000,
+        accent: '#f97316',
+        accentLight: '#fdba74',
+        border: 'rgba(249, 115, 22, 0.55)',
+        badgeBorder: 'rgba(249, 115, 22, 0.65)',
+        glow1: 'rgba(249, 115, 22, 0.28)',
+        glow2: 'rgba(239, 68, 68, 0.24)',
+        bg1: '#1c1012',
+        bg2: '#291518',
+        bg3: '#311a14',
+        chipBg: 'rgba(249, 115, 22, 0.16)',
+        chipBorder: 'rgba(249, 115, 22, 0.45)',
+        chipText: '#fed7aa',
+        badgeText: '#431407'
+    },
+    amethyst: {
+        id: 'amethyst',
+        name: 'Royal Amethyst',
+        emoji: '💜',
+        price: 40000,
+        accent: '#a855f7',
+        accentLight: '#d8b4fe',
+        border: 'rgba(168, 85, 247, 0.55)',
+        badgeBorder: 'rgba(168, 85, 247, 0.65)',
+        glow1: 'rgba(168, 85, 247, 0.28)',
+        glow2: 'rgba(236, 72, 153, 0.22)',
+        bg1: '#140f24',
+        bg2: '#1d1433',
+        bg3: '#26183d',
+        chipBg: 'rgba(168, 85, 247, 0.16)',
+        chipBorder: 'rgba(168, 85, 247, 0.45)',
+        chipText: '#e9d5ff',
+        badgeText: '#2e1065'
+    },
+    gold: {
+        id: 'gold',
+        name: 'Golden Prestige',
+        emoji: '💛',
+        price: 75000,
+        accent: '#facc15',
+        accentLight: '#fde047',
+        border: 'rgba(250, 204, 21, 0.55)',
+        badgeBorder: 'rgba(250, 204, 21, 0.65)',
+        glow1: 'rgba(250, 204, 21, 0.26)',
+        glow2: 'rgba(245, 158, 11, 0.22)',
+        bg1: '#1a150b',
+        bg2: '#261e0e',
+        bg3: '#2d2310',
+        chipBg: 'rgba(250, 204, 21, 0.16)',
+        chipBorder: 'rgba(250, 204, 21, 0.45)',
+        chipText: '#fef08a',
+        badgeText: '#422006'
+    }
+});
+
+const DAILY_QUEST_DEFS = Object.freeze([
+    { id: 'chat', nama: 'Obrolan Aktif', emoji: '💬', deskripsi: 'Kirim 5 pesan ber-EXP hari ini', target: 5, coinReward: 5000, xpReward: 40 },
+    { id: 'work', nama: 'Pekerja Rajin', emoji: '💼', deskripsi: 'Selesaikan 2× shift kerja hari ini', target: 2, coinReward: 12000, xpReward: 60 },
+    { id: 'activity', nama: 'Penjelajah Server', emoji: '🎲', deskripsi: 'Lakukan 2× hunt atau mini-game hari ini', target: 2, coinReward: 8000, xpReward: 50 }
+]);
+const QUEST_ALL_BONUS_COINS = 15000;
+const QUEST_ALL_BONUS_XP = 80;
+
+function ambilTanggalHariIniWib() {
+    return new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+}
+
+function ambilQuestHarian(pemain) {
+    const todayKey = ambilTanggalHariIniWib();
+    if (!pemain.dailyQuest || typeof pemain.dailyQuest !== 'object' || pemain.dailyQuest.dateKey !== todayKey) {
+        pemain.dailyQuest = {
+            dateKey: todayKey,
+            progress: { chat: 0, work: 0, activity: 0 },
+            claimed: { chat: false, work: false, activity: false },
+            bonusClaimed: false
+        };
+    }
+    if (!pemain.dailyQuest.progress || typeof pemain.dailyQuest.progress !== 'object') {
+        pemain.dailyQuest.progress = { chat: 0, work: 0, activity: 0 };
+    }
+    if (!pemain.dailyQuest.claimed || typeof pemain.dailyQuest.claimed !== 'object') {
+        pemain.dailyQuest.claimed = { chat: false, work: false, activity: false };
+    }
+    return pemain.dailyQuest;
+}
+
+function catatProgresQuest(pemain, questId, jumlah = 1) {
+    if (!pemain) return;
+    const quest = ambilQuestHarian(pemain);
+    const def = DAILY_QUEST_DEFS.find(q => q.id === questId);
+    if (!def) return;
+    const sekarang = Number(quest.progress[questId] || 0);
+    if (sekarang >= def.target) return;
+    quest.progress[questId] = Math.min(def.target, sekarang + jumlah);
+    simpanOwoState();
+}
+
+function buatPayloadQuest(guildId, userId, pemain, note = null) {
+    const quest = ambilQuestHarian(pemain);
+    let adaYangBisaDiklaim = false;
+    let semuaSelesai = true;
+
+    const lines = DAILY_QUEST_DEFS.map(def => {
+        const prog = Math.min(def.target, Number(quest.progress[def.id] || 0));
+        const sudahKlaim = Boolean(quest.claimed[def.id]);
+        const selesai = prog >= def.target;
+        if (!selesai) semuaSelesai = false;
+        if (selesai && !sudahKlaim) adaYangBisaDiklaim = true;
+        const barTerisi = Math.round((prog / def.target) * 6);
+        const bar = `${'🟩'.repeat(barTerisi)}${'⬛'.repeat(6 - barTerisi)}`;
+        const statusIcon = sudahKlaim ? '✅ Diklaim' : selesai ? '🎁 Siap Klaim!' : `${prog}/${def.target}`;
+        return `${def.emoji} **${def.nama}** — ${statusIcon}\n${bar} • *${def.deskripsi}*\nHadiah: **+${formatUang(def.coinReward)} koin** & **+${def.xpReward} EXP**`;
+    });
+
+    const bonusSiap = semuaSelesai && !quest.bonusClaimed;
+    if (bonusSiap) adaYangBisaDiklaim = true;
+
+    const bonusText = quest.bonusClaimed
+        ? '✅ **Bonus Selesai Semua Misi** sudah diklaim hari ini!'
+        : bonusSiap
+            ? `🌟 **BONUS SEMUA MISI SIAP!** (+${formatUang(QUEST_ALL_BONUS_COINS)} koin & +${QUEST_ALL_BONUS_XP} EXP)`
+            : `🌟 Selesaikan semua 3 misi di atas untuk bonus **+${formatUang(QUEST_ALL_BONUS_COINS)} koin** & **+${QUEST_ALL_BONUS_XP} EXP**`;
+
+    const embed = new EmbedBuilder()
+        .setColor(THEME_COLOR)
+        .setTitle(`📜 Quest Harian • ${quest.dateKey} (WIB)`)
+        .setDescription(`${note ? `> ${note}\n\n` : ''}${lines.join('\n\n')}\n\n${bonusText}`)
+        .setFooter({ text: 'Reset otomatis pukul 00:00 WIB setiap hari' })
+        .setTimestamp();
+
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`quest:claim:${guildId}:${userId}`)
+            .setLabel('Klaim Semua Hadiah')
+            .setEmoji('🎁')
+            .setStyle(ButtonStyle.Success)
+            .setDisabled(!adaYangBisaDiklaim),
+        new ButtonBuilder()
+            .setCustomId(`quest:refresh:${guildId}:${userId}`)
+            .setLabel('Refresh')
+            .setEmoji('🔄')
+            .setStyle(ButtonStyle.Secondary)
+    );
+    return { embeds: [embed], components: [row] };
+}
+
+function buatPayloadToko(guildId, userId, serverData, pemain, uangData, note = null) {
+    const saldo = uangData[userId] || 0;
+    const daftarBarang = Object.entries(ITEM_TOKO)
+        .map(([id, item]) => `${item.emoji} **${item.nama}** (\`${id}\`) — **${formatUang(item.harga)} koin**\n${item.deskripsi}`)
+        .join('\n\n');
+
+    const embed = new EmbedBuilder()
+        .setColor(THEME_COLOR)
+        .setTitle('🛒 Toko Server Little Nook')
+        .setDescription(`${note ? `> ${note}\n\n` : ''}${daftarBarang}\n\n💰 Saldo kamu: **${tampilkanSaldo(userId, saldo)}**`)
+        .setFooter({ text: 'Pilih item dari dropdown di bawah atau ketik ltn buy <barang> [jumlah]' })
+        .setTimestamp();
+
+    const selectRow = new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+            .setCustomId(`shop:buy:${guildId}:${userId}`)
+            .setPlaceholder('Pilih item untuk dibeli (1×)...')
+            .addOptions(Object.entries(ITEM_TOKO).map(([id, item]) => ({
+                label: `${item.nama} — ${formatUang(item.harga)} koin`,
+                value: id,
+                description: item.deskripsi.slice(0, 100),
+                emoji: item.emoji
+            })))
+    );
+
+    const buttonRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`shop:inv:${guildId}:${userId}`)
+            .setLabel('Buka Tas / Inventory')
+            .setEmoji('🎒')
+            .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId(`rank:themes:${guildId}`)
+            .setLabel('Toko Tema Rank Card')
+            .setEmoji('🎨')
+            .setStyle(ButtonStyle.Primary)
+    );
+
+    return { embeds: [embed], components: [selectRow, buttonRow] };
+}
+
+function buatPayloadInventory(guildId, userId, pemain, note = null) {
+    const inv = pemain.inventory || {};
+    const items = Object.entries(inv).filter(([, jumlah]) => Number.isSafeInteger(jumlah) && jumlah > 0);
+    const listText = items.length
+        ? items.map(([id, jumlah]) => {
+            const item = ITEM_TOKO[id];
+            return `${item?.emoji || '📦'} **${item?.nama || id}** (\`${id}\`) × **${formatUang(jumlah)}**`;
+        }).join('\n')
+        : 'Tas kamu masih kosong. Buka `ltn shop` untuk membeli item & booster!';
+
+    const now = Date.now();
+    const buffs = [];
+    if (pemain.huntBoost) buffs.push('🪤 Umpan Hoki (aktif untuk 1× berburu)');
+    if (Number(pemain.xpBoostUntil || 0) > now) {
+        buffs.push(`⚡ Booster XP 2x (berakhir <t:${Math.floor(pemain.xpBoostUntil / 1000)}:R>)`);
+    }
+    if ((inv.streakshield || 0) > 0) buffs.push(`🛡️ Pelindung Streak ×${inv.streakshield} (otomatis aktif saat daily)`);
+
+    const embed = new EmbedBuilder()
+        .setColor(THEME_COLOR)
+        .setTitle('🎒 Inventory & Booster Aktif')
+        .setDescription(`${note ? `> ${note}\n\n` : ''}${listText}\n\n**Status Buff Aktif:**\n${buffs.length ? buffs.join('\n') : '• Belum ada booster aktif'}`)
+        .setTimestamp();
+
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`inv:use:xpboost:${guildId}:${userId}`)
+            .setLabel(`Pakai XP Boost (${inv.xpboost || 0})`)
+            .setEmoji('⚡')
+            .setStyle(ButtonStyle.Primary)
+            .setDisabled((inv.xpboost || 0) < 1 || Number(pemain.xpBoostUntil || 0) > now),
+        new ButtonBuilder()
+            .setCustomId(`inv:use:peti:${guildId}:${userId}`)
+            .setLabel(`Buka Peti (${inv.peti || 0})`)
+            .setEmoji('🎁')
+            .setStyle(ButtonStyle.Success)
+            .setDisabled((inv.peti || 0) < 1),
+        new ButtonBuilder()
+            .setCustomId(`inv:use:umpan:${guildId}:${userId}`)
+            .setLabel(`Pasang Umpan (${inv.umpan || 0})`)
+            .setEmoji('🪤')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled((inv.umpan || 0) < 1 || Boolean(pemain.huntBoost)),
+        new ButtonBuilder()
+            .setCustomId(`inv:refresh:${guildId}:${userId}`)
+            .setLabel('Refresh')
+            .setEmoji('🔄')
+            .setStyle(ButtonStyle.Secondary)
+    );
+
+    return { embeds: [embed], components: [row] };
+}
+
+function pakaiItemInventory({ serverData, pemain, uangData, userId, idItem }) {
+    const cleanId = (idItem || '').toLowerCase();
+    if (cleanId === 'umpan') {
+        if ((pemain.inventory.umpan || 0) < 1) return { ok: false, message: '❌ Kamu tidak punya Umpan Hoki. Beli di `ltn shop`.' };
+        if (pemain.huntBoost) return { ok: false, message: 'ℹ️ Umpanmu sudah aktif untuk perburuan berikutnya.' };
+        pemain.inventory.umpan--;
+        pemain.huntBoost = true;
+        simpanOwoState();
+        return { ok: true, message: '🪤 **Umpan Hoki** dipasang! Peluang hewan langka meningkat pada perburuan berikutnya.' };
+    }
+    if (cleanId === 'xpboost') {
+        if ((pemain.inventory.xpboost || 0) < 1) return { ok: false, message: '❌ Kamu tidak punya Booster XP 2x. Beli di `ltn shop`.' };
+        if (Number(pemain.xpBoostUntil || 0) > Date.now()) {
+            return { ok: false, message: `ℹ️ Booster XP 2x sudah aktif hingga <t:${Math.floor(pemain.xpBoostUntil / 1000)}:R>.` };
+        }
+        pemain.inventory.xpboost--;
+        pemain.xpBoostUntil = Date.now() + 60 * 60 * 1000;
+        simpanOwoState();
+        return { ok: true, message: `⚡ **Booster XP 2x** aktif selama 1 jam (hingga <t:${Math.floor(pemain.xpBoostUntil / 1000)}:R>)!` };
+    }
+    if (cleanId === 'peti') {
+        if ((pemain.inventory.peti || 0) < 1) return { ok: false, message: '❌ Kamu tidak punya Peti Misteri. Beli di `ltn shop`.' };
+        pemain.inventory.peti--;
+        const roll = Math.random();
+        let hasilTeks = '';
+        if (roll < 0.5) {
+            const koin = 10000 + Math.floor(Math.random() * 30001);
+            tambahSaldo(uangData, userId, koin);
+            simpanRiwayat(pemain, 'peti misteri', koin, 'hadiah koin');
+            hasilTeks = `🪙 **${formatUang(koin)} koin**`;
+        } else if (roll < 0.75) {
+            const koinBesar = 50000 + Math.floor(Math.random() * 25001);
+            tambahSaldo(uangData, userId, koinBesar);
+            simpanRiwayat(pemain, 'peti misteri jackpot', koinBesar, 'jackpot koin');
+            hasilTeks = `💎 **JACKPOT ${formatUang(koinBesar)} koin**`;
+        } else if (roll < 0.9) {
+            pemain.inventory.xpboost = (pemain.inventory.xpboost || 0) + 1;
+            simpanRiwayat(pemain, 'peti misteri', 0, 'Booster XP 2x');
+            hasilTeks = '⚡ **1× Booster XP 2x**';
+        } else {
+            const bonusKoin = 15000;
+            pemain.inventory.umpan = (pemain.inventory.umpan || 0) + 3;
+            tambahSaldo(uangData, userId, bonusKoin);
+            simpanRiwayat(pemain, 'peti misteri', bonusKoin, '3x Umpan + koin');
+            hasilTeks = `🪤 **3× Umpan Hoki** + **${formatUang(bonusKoin)} koin**`;
+        }
+        simpanUang();
+        simpanOwoState();
+        return { ok: true, message: `🎁 Kamu membuka **Peti Misteri** dan mendapatkan ${hasilTeks}!` };
+    }
+    if (cleanId === 'streakshield') {
+        return { ok: false, message: '🛡️ **Pelindung Streak** bekerja otomatis saat kamu klaim `ltn daily` jika terlewat 1 hari.' };
+    }
+    return { ok: false, message: '⚠️ Item tersedia untuk dipakai: `umpan`, `xpboost`, `peti`.' };
+}
+
+function buatPayloadTokoTema(guildId, userId, pemain, uangData, note = null) {
+    const saldo = uangData[userId] || 0;
+    const aktifId = pemain.rankTheme || 'pink';
+    const unlocked = new Set(Array.isArray(pemain.unlockedThemes) ? pemain.unlockedThemes : ['pink']);
+    unlocked.add('pink');
+
+    const lines = Object.values(RANK_THEMES).map(t => {
+        const dimiliki = unlocked.has(t.id);
+        const badge = aktifId === t.id ? '✅ **Dipasang**' : dimiliki ? '🔓 Dimiliki' : `🪙 **${formatUang(t.price)} koin**`;
+        return `${t.emoji} **${t.name}** — ${badge}`;
+    }).join('\n');
+
+    const embed = new EmbedBuilder()
+        .setColor(RANK_THEMES[aktifId]?.accent || THEME_COLOR)
+        .setTitle('🎨 Kustomisasi & Toko Tema Rank Card')
+        .setDescription(`${note ? `> ${note}\n\n` : ''}${lines}\n\n💰 Saldo kamu: **${tampilkanSaldo(userId, saldo)}**`)
+        .setFooter({ text: 'Pilih tema dari dropdown untuk membeli atau langsung memasangnya' })
+        .setTimestamp();
+
+    const row = new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+            .setCustomId(`rank:select-theme:${guildId}:${userId}`)
+            .setPlaceholder('Pilih tema Rank Card...')
+            .addOptions(Object.values(RANK_THEMES).map(t => {
+                const dimiliki = unlocked.has(t.id);
+                return {
+                    label: `${t.name}${aktifId === t.id ? ' (Aktif)' : ''}`,
+                    value: t.id,
+                    description: dimiliki ? 'Sudah dimiliki — klik untuk pasang' : `Beli seharga ${formatUang(t.price)} koin`,
+                    emoji: t.emoji,
+                    default: aktifId === t.id
+                };
+            }))
+    );
+
+    return { embeds: [embed], components: [row] };
+}
 
 function hewanAcak(pakaiUmpan = false) {
     const hewanDenganBobot = HEWAN.map(hewan => ({
@@ -2205,36 +2786,83 @@ function klaimDaily(server, pemain, uangData, userId) {
     if (sisaCooldown > 0) return { ok: false, sisaCooldown };
 
     const jedaDaily = sekarang - (pemain.lastDaily || 0);
-    pemain.dailyStreak = jedaDaily > 0 && jedaDaily <= COOLDOWN_HARIAN * 2
-        ? Math.min((pemain.dailyStreak || 0) + 1, 7)
-        : 1;
-    const hadiah = server.settings.dailyReward + (pemain.dailyStreak - 1) * 100;
+    let shieldUsed = false;
+    if (pemain.lastDaily > 0 && jedaDaily <= COOLDOWN_HARIAN * 2) {
+        pemain.dailyStreak = Math.min((pemain.dailyStreak || 0) + 1, 14);
+    } else if (pemain.lastDaily > 0 && (pemain.dailyStreak || 0) > 0 && (pemain.inventory?.streakshield || 0) >= 1) {
+        pemain.inventory.streakshield--;
+        pemain.dailyStreak = Math.min((pemain.dailyStreak || 0) + 1, 14);
+        shieldUsed = true;
+    } else {
+        pemain.dailyStreak = 1;
+    }
+    const baseReward = server.settings.dailyReward || 100;
+    const bonusPersen = Math.round(baseReward * 0.1 * (pemain.dailyStreak - 1));
+    const bonusTetap = (pemain.dailyStreak - 1) * 500;
+    const hadiah = baseReward + bonusPersen + bonusTetap;
     tambahSaldo(uangData, userId, hadiah);
     pemain.lastDaily = sekarang;
-    simpanRiwayat(pemain, 'daily', hadiah, `streak ${pemain.dailyStreak}`);
+    simpanRiwayat(pemain, 'daily', hadiah, `streak ${pemain.dailyStreak}${shieldUsed ? ' (shield)' : ''}`);
     simpanUang();
     simpanOwoState();
-    return { ok: true, hadiah, streak: pemain.dailyStreak, saldo: uangData[userId] };
+    return { ok: true, hadiah, streak: pemain.dailyStreak, saldo: uangData[userId], shieldUsed };
 }
 
-function berburu(server, pemain, guildId, userId) {
+const ZOO_DEX_MILESTONES = Object.freeze([
+    { count: 4, coins: 10000, xp: 40, label: 'Kolektor Pemula' },
+    { count: 8, coins: 35000, xp: 80, label: 'Penjaga Satwa' },
+    { count: 12, coins: 100000, xp: 150, label: 'Master Ensiklopedia Zoo' }
+]);
+
+function berburu(server, pemain, guildId, userId, uangData = null) {
     const cooldown = 60 * 1000;
     const sisaCooldown = cooldown - (Date.now() - (pemain.lastHunt || 0));
     if (sisaCooldown > 0) return { ok: false, sisaCooldown };
     const pakaiUmpan = Boolean(pemain.huntBoost);
     const hewan = hewanAcak(pakaiUmpan);
+    const critDouble = pakaiUmpan && Math.random() < 0.3;
+    const extraHewan = critDouble ? hewanAcak(true) : null;
     pemain.huntBoost = false;
     pemain.lastHunt = Date.now();
-    pemain.zoo[hewan.nama] = (pemain.zoo[hewan.nama] || 0) + 1;
+
+    const tangkapan = extraHewan ? [hewan, extraHewan] : [hewan];
+    const newSpecies = [];
+    for (const h of tangkapan) {
+        pemain.zoo[h.nama] = (pemain.zoo[h.nama] || 0) + 1;
+        if (!pemain.zooDex.includes(h.nama)) {
+            pemain.zooDex.push(h.nama);
+            newSpecies.push(h.nama);
+        }
+    }
+
+    let huntXp = pakaiUmpan ? 12 : 8;
+    const milestonesHit = [];
+    const targetUang = uangData || economyData?.servers?.[guildId];
+    for (const ms of ZOO_DEX_MILESTONES) {
+        if (pemain.zooDex.length >= ms.count && !pemain.zooMilestones.includes(ms.count)) {
+            pemain.zooMilestones.push(ms.count);
+            if (targetUang) {
+                tambahSaldo(targetUang, userId, ms.coins);
+                simpanUang();
+            }
+            simpanRiwayat(pemain, 'dex milestone', ms.coins, `${ms.label} (${ms.count} spesies)`);
+            huntXp += ms.xp;
+            milestonesHit.push(ms);
+        }
+    }
+
     pemain.stats.hunts = (pemain.stats.hunts || 0) + 1;
-    simpanRiwayat(pemain, 'hunt', null, `${hewan.kelangkaan}: ${hewan.nama}`);
+    catatProgresQuest(pemain, 'activity', 1);
+    simpanRiwayat(pemain, 'hunt', null, tangkapan.map(h => `${h.kelangkaan}: ${h.nama}`).join(' + '));
     simpanOwoState();
-    return { ok: true, hewan, pakaiUmpan, cooldown };
+    return { ok: true, hewan, extraHewan, pakaiUmpan, cooldown, huntXp, newSpecies, milestonesHit };
 }
 
 function ringkasanZoo(pemain) {
     let totalKoin = 0;
     let totalHewan = 0;
+    let duplikatKoin = 0;
+    let duplikatHewan = 0;
     const hewanValid = [];
     for (const [nama, jumlah] of Object.entries(pemain.zoo)) {
         const hewan = HEWAN.find(item => item.nama === nama);
@@ -2247,9 +2875,17 @@ function ringkasanZoo(pemain) {
         totalKoin += nilai;
         totalHewan += jumlah;
         hewanValid.push(nama);
+        if (jumlah > 1) {
+            const jmlDupe = jumlah - 1;
+            const nilaiDupe = hewan.nilai * jmlDupe;
+            if (Number.isSafeInteger(nilaiDupe) && Number.isSafeInteger(duplikatKoin + nilaiDupe)) {
+                duplikatKoin += nilaiDupe;
+                duplikatHewan += jmlDupe;
+            }
+        }
     }
     if (!totalHewan) return { ok: false, reason: 'empty' };
-    return { ok: true, totalKoin, totalHewan, hewanValid };
+    return { ok: true, totalKoin, totalHewan, duplikatKoin, duplikatHewan, hewanValid };
 }
 
 function jualZoo(pemain, uangData, userId) {
@@ -2264,6 +2900,125 @@ function jualZoo(pemain, uangData, userId) {
     simpanUang();
     simpanOwoState();
     return { ok: true, hasilJual: ringkasan.totalKoin, hewanTerjual: ringkasan.totalHewan };
+}
+
+function jualDuplikatZoo(pemain, uangData, userId) {
+    const ringkasan = ringkasanZoo(pemain);
+    if (!ringkasan.ok) return ringkasan;
+    if (!ringkasan.duplikatHewan) return { ok: false, reason: 'no_dupes' };
+    if (!saldoTidakTerbatas(userId) && !Number.isSafeInteger(uangData[userId] + ringkasan.duplikatKoin)) {
+        return { ok: false, reason: 'saldo_limit' };
+    }
+    for (const nama of ringkasan.hewanValid) {
+        if ((pemain.zoo[nama] || 0) > 1) pemain.zoo[nama] = 1;
+    }
+    tambahSaldo(uangData, userId, ringkasan.duplikatKoin);
+    simpanRiwayat(pemain, 'jual duplikat zoo', ringkasan.duplikatKoin, `${ringkasan.duplikatHewan} hewan`);
+    simpanUang();
+    simpanOwoState();
+    return { ok: true, hasilJual: ringkasan.duplikatKoin, hewanTerjual: ringkasan.duplikatHewan };
+}
+
+function buatPayloadZoo(guildId, userId, member, pemain, note = null) {
+    const ringkasan = ringkasanZoo(pemain);
+    const koleksi = Object.entries(pemain.zoo).filter(([, jumlah]) => Number.isSafeInteger(jumlah) && jumlah > 0);
+    const urutan = ['Mythical', 'Legendary', 'Epic', 'Rare', 'Uncommon', 'Common'];
+    const lines = koleksi
+        .sort((a, b) => {
+            const ha = HEWAN.find(h => h.nama === a[0]);
+            const hb = HEWAN.find(h => h.nama === b[0]);
+            return urutan.indexOf(ha?.kelangkaan || 'Common') - urutan.indexOf(hb?.kelangkaan || 'Common');
+        })
+        .map(([nama, jumlah]) => {
+            const h = HEWAN.find(item => item.nama === nama);
+            return `• **${nama}** ×${formatUang(jumlah)}${h ? ` — *${h.kelangkaan}* (${formatUang(h.nilai)}/ekor)` : ''}`;
+        });
+
+    const totalHewan = ringkasan.ok ? ringkasan.totalHewan : 0;
+    const totalKoin = ringkasan.ok ? ringkasan.totalKoin : 0;
+    const dupeHewan = ringkasan.ok ? ringkasan.duplikatHewan : 0;
+    const dupeKoin = ringkasan.ok ? ringkasan.duplikatKoin : 0;
+    const umpanCount = pemain.inventory?.umpan || 0;
+    const umpanStatus = pemain.huntBoost ? '🪤 Aktif' : `${umpanCount} stok`;
+
+    const embed = new EmbedBuilder()
+        .setColor(THEME_COLOR)
+        .setAuthor({ name: `ZOO & BERBURU  •  ${member?.displayName || 'Pemain'}` })
+        .setTitle(`🦒 Koleksi Zoo (${pemain.zooDex?.length || 0}/${HEWAN.length} Spesies)`)
+        .setDescription(`${note ? `> ${note}\n\n` : ''}${lines.length ? lines.join('\n') : 'Zoo masih kosong. Tekan **🏹 Berburu** untuk mulai berburu!'}`)
+        .addFields(
+            { name: '📦 Total Hewan', value: `**${formatUang(totalHewan)}** (${formatUang(totalKoin)} koin)`, inline: true },
+            { name: '♻️ Duplikat', value: `**${formatUang(dupeHewan)}** (${formatUang(dupeKoin)} koin)`, inline: true },
+            { name: '🪤 Umpan Hoki', value: umpanStatus, inline: true }
+        )
+        .setFooter({ text: 'Jual Duplikat menyisakan 1 ekor tiap spesies • Pakai Umpan Hoki untuk peluang Double Catch!' })
+        .setTimestamp();
+
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`zoo:hunt:${guildId}:${userId}`)
+            .setLabel('Berburu')
+            .setEmoji('🏹')
+            .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+            .setCustomId(`zoo:bait:${guildId}:${userId}`)
+            .setLabel(`Pasang Umpan (${umpanCount})`)
+            .setEmoji('🪤')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(umpanCount < 1 || Boolean(pemain.huntBoost)),
+        new ButtonBuilder()
+            .setCustomId(`zoo:sell-dupes:${guildId}:${userId}`)
+            .setLabel('Jual Duplikat')
+            .setEmoji('♻️')
+            .setStyle(ButtonStyle.Success)
+            .setDisabled(dupeHewan < 1),
+        new ButtonBuilder()
+            .setCustomId(`zoo:sell-all:${guildId}:${userId}`)
+            .setLabel('Jual Semua')
+            .setEmoji('💰')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(totalHewan < 1),
+        new ButtonBuilder()
+            .setCustomId(`zoo:dex:${guildId}:${userId}`)
+            .setLabel('Dex Hewan')
+            .setEmoji('📖')
+            .setStyle(ButtonStyle.Secondary)
+    );
+    return { embeds: [embed], components: [row] };
+}
+
+function buatPayloadZooDex(guildId, userId, member, pemain) {
+    const dex = new Set(Array.isArray(pemain.zooDex) ? pemain.zooDex : []);
+    const listText = HEWAN.map(h => {
+        const opened = dex.has(h.nama);
+        return `${opened ? '✅' : '❔'} **${h.nama}** — *${h.kelangkaan}* (${formatUang(h.nilai)} koin)`;
+    }).join('\n');
+    const msText = ZOO_DEX_MILESTONES.map(ms => {
+        const done = (pemain.zooMilestones || []).includes(ms.count);
+        return `${done ? '🏆' : '🔒'} **${ms.count} Spesies** (${ms.label}): +${formatUang(ms.coins)} koin & +${ms.xp} EXP`;
+    }).join('\n');
+
+    const embed = new EmbedBuilder()
+        .setColor(THEME_COLOR)
+        .setAuthor({ name: `ENSIKLOPEDIA ZOO  •  ${member?.displayName || 'Pemain'}` })
+        .setTitle(`📖 Dex Hewan (${dex.size}/${HEWAN.length} Terbuka)`)
+        .setDescription(`${listText}\n\n**🎯 Milestone Koleksi:**\n${msText}`)
+        .setFooter({ text: 'Tangkap spesies baru lewat ltn hunt untuk membuka milestone otomatis!' })
+        .setTimestamp();
+
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`zoo:back:${guildId}:${userId}`)
+            .setLabel('Kembali ke Zoo')
+            .setEmoji('⬅️')
+            .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId(`zoo:hunt:${guildId}:${userId}`)
+            .setLabel('Berburu Sekarang')
+            .setEmoji('🏹')
+            .setStyle(ButtonStyle.Primary)
+    );
+    return { embeds: [embed], components: [row] };
 }
 
 function mulaiCooldownGame(pemain, game, cooldownMs) {
@@ -2284,21 +3039,720 @@ function teksCooldownMiniGame(userId, sisaCooldown) {
 }
 
 function tombolMainLagi(userId, game, taruhan, pilihan = 'none') {
-    return [new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId(`replay:${game}:${userId}:${taruhan}:${pilihan}`)
-            .setLabel(game === 'hunt' ? 'Berburu Lagi' : game === 'slot' ? 'Putar Lagi' : game === 'cf' ? 'Lempar Lagi' : 'Main Lagi')
-            .setEmoji(game === 'hunt' ? '🏹' : game === 'slot' ? '🎰' : game === 'cf' ? '🪙' : '🎲')
-            .setStyle(ButtonStyle.Primary)
-    )];
+    const mainBtn = new ButtonBuilder()
+        .setCustomId(`replay:${game}:${userId}:${taruhan}:${pilihan}:same`)
+        .setLabel(game === 'hunt' ? 'Berburu Lagi' : game === 'slot' ? 'Putar Lagi' : game === 'cf' ? 'Lempar Lagi' : 'Main Lagi')
+        .setEmoji(game === 'hunt' ? '🏹' : game === 'slot' ? '🎰' : game === 'cf' ? '🪙' : '🎲')
+        .setStyle(ButtonStyle.Primary);
+
+    if (game === 'hunt' || !Number.isSafeInteger(taruhan) || taruhan < 1) {
+        return [new ActionRowBuilder().addComponents(mainBtn)];
+    }
+
+    const row = new ActionRowBuilder().addComponents(mainBtn);
+    const halfBet = Math.max(1, Math.floor(taruhan / 2));
+    if (halfBet < taruhan) {
+        row.addComponents(
+            new ButtonBuilder()
+                .setCustomId(`replay:${game}:${userId}:${halfBet}:${pilihan}:half`)
+                .setLabel(`½× (${formatUang(halfBet)})`)
+                .setStyle(ButtonStyle.Secondary)
+        );
+    }
+    const doubleBet = taruhan * 2;
+    if (Number.isSafeInteger(doubleBet * MINES_MAX_PAYOUT_MULTIPLIER)) {
+        row.addComponents(
+            new ButtonBuilder()
+                .setCustomId(`replay:${game}:${userId}:${doubleBet}:${pilihan}:double`)
+                .setLabel(`2× (${formatUang(doubleBet)})`)
+                .setStyle(ButtonStyle.Secondary)
+        );
+    }
+    return [row];
 }
 
-function teksHasilCoinflip(userId, taruhan, menang) {
-    const hadiah = menang ? taruhan * 2 : 0;
-    const hasil = menang
-        ? `and you won 💵 **${formatUang(hadiah)}!!**`
-        : `and you lost 💵 **${formatUang(taruhan)}!!**`;
-    return `**<@${userId}>** spent 💵 **${formatUang(taruhan)}** on coinflip.\nThe coin spins... 🪙 ${hasil}`;
+async function selesaikanHasilMiniGame({
+    member,
+    pemain,
+    uangData,
+    userId,
+    game,
+    taruhan,
+    menang,
+    seri = false,
+    payoutDasar = 0,
+    detail = '',
+    notifyChannel = null
+}) {
+    let payoutTotal = payoutDasar;
+    let bonusStreakKoin = 0;
+    let baseXp = 2;
+
+    if (seri) {
+        payoutTotal = taruhan;
+    } else if (menang) {
+        pemain.gameWinStreak = (pemain.gameWinStreak || 0) + 1;
+        pemain.bestGameStreak = Math.max(pemain.bestGameStreak || 0, pemain.gameWinStreak);
+        const rate = pemain.gameWinStreak >= 5 ? 0.25 : pemain.gameWinStreak >= 3 ? 0.15 : 0;
+        const profitDasar = Math.max(0, payoutDasar - taruhan);
+        if (rate > 0 && profitDasar > 0) {
+            const calonBonus = Math.floor(profitDasar * rate);
+            if (Number.isSafeInteger(payoutDasar + calonBonus) &&
+                (saldoTidakTerbatas(userId) || Number.isSafeInteger((uangData[userId] || 0) + payoutDasar + calonBonus))) {
+                bonusStreakKoin = calonBonus;
+                payoutTotal = payoutDasar + calonBonus;
+            }
+        }
+        baseXp = 10 + Math.min(10, pemain.gameWinStreak * 2);
+    } else {
+        pemain.gameWinStreak = 0;
+    }
+
+    if (payoutTotal > 0) {
+        tambahSaldo(uangData, userId, payoutTotal);
+    }
+    const perubahanSaldo = payoutTotal - taruhan;
+    pemain.stats.games = (pemain.stats.games || 0) + 1;
+    catatProgresQuest(pemain, 'activity', 1);
+    simpanRiwayat(
+        pemain,
+        game === 'cf' ? 'coinflip' : game,
+        perubahanSaldo,
+        bonusStreakKoin > 0 ? `${detail} (streak ${pemain.gameWinStreak}x +${formatUang(bonusStreakKoin)})` : detail
+    );
+    simpanUang();
+    simpanOwoState();
+
+    const xpRes = await tambahXpPemain(member, pemain, baseXp, notifyChannel);
+    const streakNote = menang && pemain.gameWinStreak >= 2
+        ? `\n🔥 Win Streak **${pemain.gameWinStreak}×**${bonusStreakKoin > 0 ? ` (+**${formatUang(bonusStreakKoin)} koin** bonus streak!)` : ''}`
+        : '';
+    const xpNote = xpRes.xpDiterima > 0 ? ` • ⭐ **+${xpRes.xpDiterima} EXP**` : '';
+    return {
+        payoutTotal,
+        bonusStreakKoin,
+        streak: pemain.gameWinStreak,
+        bestStreak: pemain.bestGameStreak,
+        perubahanSaldo,
+        xpDiterima: xpRes.xpDiterima,
+        naikLevel: xpRes.naikLevel,
+        streakNote,
+        xpNote
+    };
+}
+
+const V2_COLOR_THEME = 0xfd4ddf;
+const V2_COLOR_SUCCESS = 0x2ecc71;
+const V2_COLOR_ERROR = 0xe74c3c;
+const V2_COLOR_WARN = 0xf59e0b;
+
+const SLOT_SYMBOL_META = Object.freeze({
+    '🐺': { code: 'WOLF', accent: '#94a3b8', bg: 'rgba(148, 163, 184, 0.16)', mult: '1.5× / 5×' },
+    '🐰': { code: 'HARE', accent: '#f472b6', bg: 'rgba(244, 114, 182, 0.16)', mult: '1.5× / 5×' },
+    '🦊': { code: 'FOX', accent: '#fb923c', bg: 'rgba(251, 146, 60, 0.16)', mult: '1.5× / 5×' },
+    '🐼': { code: 'PANDA', accent: '#34d399', bg: 'rgba(52, 211, 153, 0.16)', mult: '1.5× / 5×' },
+    '🐉': { code: 'DRAGON', accent: '#facc15', bg: 'rgba(250, 204, 21, 0.18)', mult: '1.5× / 5×' }
+});
+
+function buatKanvasDasarMiniGame({
+    width = 800,
+    height = 420,
+    accentHex = '#fd4ddf',
+    title = 'LITTLE NOOK ARCADE',
+    subtitle = '',
+    badgeText = 'LIVE',
+    badgeColor = '#fd4ddf'
+}) {
+    const canvas = createCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+
+    const bgGrad = ctx.createLinearGradient(0, 0, width, height);
+    bgGrad.addColorStop(0, '#0c0916');
+    bgGrad.addColorStop(0.55, '#17112a');
+    bgGrad.addColorStop(1, '#100c1e');
+    ctx.fillStyle = bgGrad;
+    gambarKotakMelengkung(ctx, 0, 0, width, height, 26);
+    ctx.fill();
+
+    // Subtle arcade dot/grid lines
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.035)';
+    ctx.lineWidth = 1;
+    for (let x = 40; x < width; x += 48) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+        ctx.stroke();
+    }
+    for (let y = 40; y < height; y += 48) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+        ctx.stroke();
+    }
+    ctx.restore();
+
+    const glowLeft = ctx.createRadialGradient(130, 80, 10, 130, 80, 280);
+    glowLeft.addColorStop(0, 'rgba(253, 77, 223, 0.22)');
+    glowLeft.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = glowLeft;
+    ctx.fillRect(0, 0, width, height);
+
+    const glowRight = ctx.createRadialGradient(width - 130, height - 70, 10, width - 130, height - 70, 280);
+    glowRight.addColorStop(0, `${accentHex}33`);
+    glowRight.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = glowRight;
+    ctx.fillRect(0, 0, width, height);
+
+    // Outer neon border
+    ctx.strokeStyle = `${accentHex}aa`;
+    ctx.lineWidth = 3;
+    gambarKotakMelengkung(ctx, 2, 2, width - 4, height - 4, 26);
+    ctx.stroke();
+
+    // Inner glass container
+    ctx.fillStyle = 'rgba(13, 12, 24, 0.72)';
+    gambarKotakMelengkung(ctx, 20, 20, width - 40, height - 40, 20);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Header title + badge
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.fillText(title, 44, 64);
+
+    if (subtitle) {
+        ctx.fillStyle = '#a5a9c4';
+        ctx.font = '600 15px sans-serif';
+        ctx.fillText(subtitle, 44, 89);
+    }
+
+    ctx.font = 'bold 14px sans-serif';
+    const badgeW = Math.max(118, ctx.measureText(badgeText).width + 36);
+    const badgeX = width - 44 - badgeW;
+    ctx.fillStyle = `${badgeColor}26`;
+    gambarKotakMelengkung(ctx, badgeX, 42, badgeW, 34, 17);
+    ctx.fill();
+    ctx.strokeStyle = badgeColor;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = badgeColor;
+    ctx.textAlign = 'center';
+    ctx.fillText(badgeText, badgeX + badgeW / 2, 64);
+    ctx.textAlign = 'left';
+
+    return { canvas, ctx, width, height };
+}
+
+function gambarKartuMetrikMiniGame(ctx, x, y, w, h, label, value, accent = '#fd4ddf') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+    gambarKotakMelengkung(ctx, x, y, w, h, 14);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    gambarKotakMelengkung(ctx, x, y + 10, 4, h - 20, 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#9aa0bc';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText(label.toUpperCase(), x + 16, y + 24);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText(String(value).slice(0, 22), x + 16, y + 51);
+    ctx.restore();
+}
+
+function gambarIkonSlotVektor(ctx, cx, cy, simbol, highlight = false) {
+    const meta = SLOT_SYMBOL_META[simbol] || SLOT_SYMBOL_META['🐺'];
+    const r = 36;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = meta.bg;
+    ctx.fill();
+    ctx.lineWidth = highlight ? 3 : 2;
+    ctx.strokeStyle = meta.accent;
+    ctx.stroke();
+
+    ctx.fillStyle = meta.accent;
+    ctx.strokeStyle = meta.accent;
+    ctx.lineWidth = 3;
+    if (simbol === '🐺') {
+        // Wolf angular crest
+        ctx.beginPath();
+        ctx.moveTo(cx - 18, cy - 18);
+        ctx.lineTo(cx - 8, cy - 6);
+        ctx.lineTo(cx + 8, cy - 6);
+        ctx.lineTo(cx + 18, cy - 18);
+        ctx.lineTo(cx + 16, cy + 8);
+        ctx.lineTo(cx, cy + 22);
+        ctx.lineTo(cx - 16, cy + 8);
+        ctx.closePath();
+        ctx.stroke();
+    } else if (simbol === '🐰') {
+        // Hare twin ears + circle
+        ctx.beginPath();
+        ctx.ellipse(cx - 8, cy - 14, 5, 13, -0.15, 0, Math.PI * 2);
+        ctx.ellipse(cx + 8, cy - 14, 5, 13, 0.15, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy + 8, 13, 0, Math.PI * 2);
+        ctx.stroke();
+    } else if (simbol === '🦊') {
+        // Fox diamond mask
+        ctx.beginPath();
+        ctx.moveTo(cx - 20, cy - 14);
+        ctx.lineTo(cx, cy - 2);
+        ctx.lineTo(cx + 20, cy - 14);
+        ctx.lineTo(cx + 14, cy + 10);
+        ctx.lineTo(cx, cy + 22);
+        ctx.lineTo(cx - 14, cy + 10);
+        ctx.closePath();
+        ctx.stroke();
+    } else if (simbol === '🐼') {
+        // Panda circle + twin round ears
+        ctx.beginPath();
+        ctx.arc(cx - 14, cy - 15, 7, 0, Math.PI * 2);
+        ctx.arc(cx + 14, cy - 15, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(cx, cy + 4, 16, 0, Math.PI * 2);
+        ctx.stroke();
+    } else {
+        // Dragon radiant star-crown
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - 22);
+        ctx.lineTo(cx + 10, cy - 5);
+        ctx.lineTo(cx + 22, cy - 10);
+        ctx.lineTo(cx + 14, cy + 12);
+        ctx.lineTo(cx, cy + 22);
+        ctx.lineTo(cx - 14, cy + 12);
+        ctx.lineTo(cx - 22, cy - 10);
+        ctx.lineTo(cx - 10, cy - 5);
+        ctx.closePath();
+        ctx.stroke();
+    }
+    ctx.restore();
+    return meta;
+}
+
+function buatGambarCoinflipHD({ status, taruhan, payout = 0, streak = 0, xp = 0, spinStep = 0 }) {
+    const isSpin = status === 'spinning';
+    const isWin = status === 'win';
+    const accentHex = isSpin ? '#fd4ddf' : isWin ? '#2ecc71' : '#e74c3c';
+    const badgeText = isSpin ? 'SPINNING...' : isWin ? 'VICTORY' : 'DEFEAT';
+    const { canvas, ctx, width } = buatKanvasDasarMiniGame({
+        width: 800,
+        height: 410,
+        accentHex,
+        title: 'COINFLIP 50 / 50',
+        subtitle: 'Little Nook Neon Arcade',
+        badgeText,
+        badgeColor: accentHex
+    });
+
+    // Center glowing coin
+    const cx = 210;
+    const cy = 212;
+    const scaleX = isSpin ? ([0.92, 0.38, 0.78, 0.28, 0.86][spinStep % 5]) : 1;
+
+    ctx.save();
+    const coinGlow = ctx.createRadialGradient(cx, cy, 12, cx, cy, 115);
+    coinGlow.addColorStop(0, `${accentHex}55`);
+    coinGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = coinGlow;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 115, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(cx, cy);
+    ctx.scale(scaleX, 1);
+
+    const rimGrad = ctx.createLinearGradient(-74, -74, 74, 74);
+    if (isSpin) {
+        rimGrad.addColorStop(0, '#fbbf24');
+        rimGrad.addColorStop(0.5, '#fd4ddf');
+        rimGrad.addColorStop(1, '#f59e0b');
+    } else if (isWin) {
+        rimGrad.addColorStop(0, '#fde047');
+        rimGrad.addColorStop(0.5, '#f59e0b');
+        rimGrad.addColorStop(1, '#2ecc71');
+    } else {
+        rimGrad.addColorStop(0, '#64748b');
+        rimGrad.addColorStop(1, '#ef4444');
+    }
+
+    ctx.beginPath();
+    ctx.arc(0, 0, 74, 0, Math.PI * 2);
+    ctx.fillStyle = rimGrad;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, 60, 0, Math.PI * 2);
+    ctx.fillStyle = '#151026';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(isSpin ? '?' : isWin ? 'WIN' : 'X', 0, 2);
+    ctx.restore();
+
+    // Right outcome headline
+    ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 30px sans-serif';
+    ctx.fillText(
+        isSpin ? 'Koin Sedang Berputar...' : isWin ? `Menang +${formatUang(payout)}!` : `Kalah ${formatUang(taruhan)}`,
+        336,
+        166
+    );
+    ctx.fillStyle = '#b4b8d0';
+    ctx.font = '600 16px sans-serif';
+    ctx.fillText(
+        isSpin
+            ? 'Menentukan hasil lemparan 50 / 50 secara acak'
+            : isWin
+                ? 'Koin berpihak padamu pada putaran ini!'
+                : 'Belum beruntung, coba putar lagi!',
+        336,
+        196
+    );
+    ctx.restore();
+
+    // Bottom metric cards
+    const cardY = 298;
+    const gap = 16;
+    const cardW = (width - 88 - gap * 2) / 3;
+    gambarKartuMetrikMiniGame(ctx, 44, cardY, cardW, 70, 'Taruhan', `${formatUang(taruhan)} koin`, '#fd4ddf');
+    gambarKartuMetrikMiniGame(
+        ctx,
+        44 + cardW + gap,
+        cardY,
+        cardW,
+        70,
+        isSpin ? 'Peluang' : 'Hadiah',
+        isSpin ? '50% (2.00×)' : `${formatUang(payout)} koin`,
+        accentHex
+    );
+    gambarKartuMetrikMiniGame(
+        ctx,
+        44 + (cardW + gap) * 2,
+        cardY,
+        cardW,
+        70,
+        'Streak & EXP',
+        isSpin ? 'Menunggu hasil' : `${streak >= 2 ? `${streak}× Streak • ` : ''}+${xp} EXP`,
+        '#38bdf8'
+    );
+
+    return canvas.toBuffer('image/png');
+}
+
+function buatGambarSlotHD({ simbol, taruhan, status, payout = 0, streak = 0, xp = 0 }) {
+    const isSpin = status === 'spinning';
+    const isJackpot = status === 'jackpot';
+    const isWin = status === 'win' || isJackpot;
+    const accentHex = isSpin ? '#fd4ddf' : isJackpot ? '#facc15' : isWin ? '#2ecc71' : '#e74c3c';
+    const badgeText = isSpin ? 'REELS SPINNING' : isJackpot ? 'JACKPOT 5×' : isWin ? 'WIN 1.5×' : 'ZONK';
+
+    const { canvas, ctx, width } = buatKanvasDasarMiniGame({
+        width: 800,
+        height: 430,
+        accentHex,
+        title: 'L T N  •  ANIMAL SLOTS',
+        subtitle: '3 Cocok = 5× Taruhan  •  2 Cocok = 1.5× Taruhan',
+        badgeText,
+        badgeColor: accentHex
+    });
+
+    const reelCount = 3;
+    const reelW = 216;
+    const reelH = 172;
+    const reelGap = 32;
+    const startX = (width - (reelW * reelCount + reelGap * (reelCount - 1))) / 2;
+    const reelY = 114;
+
+    const counts = {};
+    for (const s of simbol) counts[s] = (counts[s] || 0) + 1;
+
+    for (let i = 0; i < reelCount; i++) {
+        const rx = startX + i * (reelW + reelGap);
+        const sym = simbol[i] || '🐺';
+        const matched = !isSpin && isWin && counts[sym] >= 2;
+        const meta = SLOT_SYMBOL_META[sym] || SLOT_SYMBOL_META['🐺'];
+
+        ctx.save();
+        ctx.fillStyle = matched ? 'rgba(46, 204, 113, 0.12)' : 'rgba(255, 255, 255, 0.04)';
+        gambarKotakMelengkung(ctx, rx, reelY, reelW, reelH, 18);
+        ctx.fill();
+        ctx.lineWidth = matched ? 3 : 1.5;
+        ctx.strokeStyle = matched ? accentHex : 'rgba(255, 255, 255, 0.14)';
+        ctx.stroke();
+
+        // Reel top tag
+        ctx.fillStyle = '#8b91ad';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`REEL ${['L', 'T', 'N'][i]}`, rx + reelW / 2, reelY + 24);
+
+        gambarIkonSlotVektor(ctx, rx + reelW / 2, reelY + 84, sym, matched);
+
+        ctx.fillStyle = matched ? '#ffffff' : meta.accent;
+        ctx.font = 'bold 16px sans-serif';
+        ctx.fillText(meta.code, rx + reelW / 2, reelY + 148);
+        ctx.restore();
+    }
+
+    const cardY = 314;
+    const gap = 16;
+    const cardW = (width - 88 - gap * 2) / 3;
+    gambarKartuMetrikMiniGame(ctx, 44, cardY, cardW, 70, 'Taruhan', `${formatUang(taruhan)} koin`, '#fd4ddf');
+    gambarKartuMetrikMiniGame(
+        ctx,
+        44 + cardW + gap,
+        cardY,
+        cardW,
+        70,
+        isSpin ? 'Status' : 'Payout',
+        isSpin ? 'Memutar gulungan...' : `${formatUang(payout)} koin`,
+        accentHex
+    );
+    gambarKartuMetrikMiniGame(
+        ctx,
+        44 + (cardW + gap) * 2,
+        cardY,
+        cardW,
+        70,
+        'Streak & EXP',
+        isSpin ? 'Menunggu hasil' : `${streak >= 2 ? `${streak}× Streak • ` : ''}+${xp} EXP`,
+        '#38bdf8'
+    );
+
+    return canvas.toBuffer('image/png');
+}
+
+function buatGambarGambleHD({ status, angkaPemain, angkaBot, taruhan, payout = 0, streak = 0, xp = 0 }) {
+    const isRolling = status === 'rolling';
+    const isWin = status === 'win';
+    const isDraw = status === 'draw';
+    const accentHex = isRolling ? '#fd4ddf' : isWin ? '#2ecc71' : isDraw ? '#f59e0b' : '#e74c3c';
+    const badgeText = isRolling ? 'ROLLING DICE' : isWin ? 'VICTORY' : isDraw ? 'DRAW' : 'DEFEAT';
+
+    const { canvas, ctx, width } = buatKanvasDasarMiniGame({
+        width: 800,
+        height: 430,
+        accentHex,
+        title: 'ADU ANGKA  •  HIGH ROLLER',
+        subtitle: 'Skor tertinggi (0 – 100) memenangkan pot 2×',
+        badgeText,
+        badgeColor: accentHex
+    });
+
+    const boxW = 290;
+    const boxH = 144;
+    const boxY = 114;
+    const leftX = 44;
+    const rightX = width - 44 - boxW;
+
+    const drawSide = (x, label, score, highlight) => {
+        ctx.save();
+        ctx.fillStyle = highlight ? `${accentHex}1f` : 'rgba(255, 255, 255, 0.04)';
+        gambarKotakMelengkung(ctx, x, boxY, boxW, boxH, 18);
+        ctx.fill();
+        ctx.lineWidth = highlight ? 2.5 : 1.5;
+        ctx.strokeStyle = highlight ? accentHex : 'rgba(255, 255, 255, 0.12)';
+        ctx.stroke();
+
+        ctx.fillStyle = '#a5a9c4';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(label, x + boxW / 2, boxY + 32);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 62px sans-serif';
+        ctx.fillText(String(score), x + boxW / 2, boxY + 105);
+        ctx.restore();
+    };
+
+    drawSide(leftX, 'SKOR KAMU', angkaPemain, !isRolling && isWin);
+    drawSide(rightX, 'SKOR LAWAN', angkaBot, !isRolling && !isWin && !isDraw);
+
+    // Center VS badge
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(width / 2, boxY + boxH / 2, 28, 0, Math.PI * 2);
+    ctx.fillStyle = '#1b1530';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = accentHex;
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('VS', width / 2, boxY + boxH / 2 + 1);
+    ctx.restore();
+
+    // Comparison duel bar
+    const barX = 44;
+    const barY = 276;
+    const barW = width - 88;
+    const barH = 14;
+    const totalScore = Math.max(1, Number(angkaPemain) + Number(angkaBot));
+    const playerRatio = Math.min(0.92, Math.max(0.08, Number(angkaPemain) / totalScore));
+    ctx.save();
+    ctx.fillStyle = '#ef444466';
+    gambarKotakMelengkung(ctx, barX, barY, barW, barH, 7);
+    ctx.fill();
+    ctx.fillStyle = isRolling ? '#fd4ddf' : isDraw ? '#f59e0b' : '#2ecc71';
+    gambarKotakMelengkung(ctx, barX, barY, Math.round(barW * playerRatio), barH, 7);
+    ctx.fill();
+    ctx.restore();
+
+    const cardY = 314;
+    const gap = 16;
+    const cardW = (width - 88 - gap * 2) / 3;
+    gambarKartuMetrikMiniGame(ctx, 44, cardY, cardW, 70, 'Taruhan', `${formatUang(taruhan)} koin`, '#fd4ddf');
+    gambarKartuMetrikMiniGame(
+        ctx,
+        44 + cardW + gap,
+        cardY,
+        cardW,
+        70,
+        isRolling ? 'Status' : 'Hasil',
+        isRolling ? 'Mengocok...' : isDraw ? 'Seri (Kembali)' : `${formatUang(payout)} koin`,
+        accentHex
+    );
+    gambarKartuMetrikMiniGame(
+        ctx,
+        44 + (cardW + gap) * 2,
+        cardY,
+        cardW,
+        70,
+        'Streak & EXP',
+        isRolling ? 'Menunggu hasil' : `${streak >= 2 ? `${streak}× Streak • ` : ''}+${xp} EXP`,
+        '#38bdf8'
+    );
+
+    return canvas.toBuffer('image/png');
+}
+
+function buatGambarMinesHD({ taruhan, jumlahBom, jumlahBerlian, status, cashOutText, nextCashOutText, streak = 0, xp = 0 }) {
+    const statusMap = {
+        playing: { accent: '#fd4ddf', badge: 'PILIH KOTAK' },
+        rolling: { accent: '#f59e0b', badge: 'MEMBUKA...' },
+        cashout: { accent: '#2ecc71', badge: 'CASH OUT' },
+        win: { accent: '#2ecc71', badge: 'JACKPOT!' },
+        loss: { accent: '#e74c3c', badge: 'KENA BOM' },
+        timeout: { accent: '#f59e0b', badge: 'TIMEOUT' }
+    };
+    const meta = statusMap[status] || statusMap.playing;
+    const totalAman = Math.max(1, 9 - jumlahBom);
+
+    const { canvas, ctx, width } = buatKanvasDasarMiniGame({
+        width: 800,
+        height: 410,
+        accentHex: meta.accent,
+        title: 'MINES  •  DIAMOND GRID',
+        subtitle: `Buka berlian sebanyak mungkin tanpa menyentuh ${jumlahBom} bom`,
+        badgeText: meta.badge,
+        badgeColor: meta.accent
+    });
+
+    // Progress bar berlian
+    const progX = 44;
+    const progY = 114;
+    const progW = width - 88;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+    gambarKotakMelengkung(ctx, progX, progY, progW, 64, 14);
+    ctx.fill();
+    ctx.fillStyle = '#b4b8d0';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText(`PROGRES BERLIAN AMAN: ${jumlahBerlian} / ${totalAman}`, progX + 18, progY + 25);
+    if (xp > 0 || streak >= 2) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillText(`${streak >= 2 ? `${streak}× Streak • ` : ''}+${xp} EXP`, progX + progW - 18, progY + 25);
+        ctx.textAlign = 'left';
+    }
+    const barW = progW - 36;
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    gambarKotakMelengkung(ctx, progX + 18, progY + 38, barW, 12, 6);
+    ctx.fill();
+    const fillW = Math.round(barW * Math.min(1, jumlahBerlian / totalAman));
+    if (fillW > 0) {
+        ctx.fillStyle = meta.accent;
+        gambarKotakMelengkung(ctx, progX + 18, progY + 38, Math.max(12, fillW), 12, 6);
+        ctx.fill();
+    }
+    ctx.restore();
+
+    // 2x2 metric grid
+    const gap = 16;
+    const cardW = (width - 88 - gap) / 2;
+    gambarKartuMetrikMiniGame(ctx, 44, 198, cardW, 74, 'Taruhan', `${formatUang(taruhan)} koin`, '#fd4ddf');
+    gambarKartuMetrikMiniGame(ctx, 44 + cardW + gap, 198, cardW, 74, 'Jumlah Bom', `${jumlahBom} Bom / ${totalAman} Berlian`, '#f59e0b');
+    gambarKartuMetrikMiniGame(ctx, 44, 288, cardW, 74, 'Cash Out Saat Ini', cashOutText, meta.accent);
+    gambarKartuMetrikMiniGame(ctx, 44 + cardW + gap, 288, cardW, 74, 'Berlian Berikutnya', nextCashOutText, '#38bdf8');
+
+    return canvas.toBuffer('image/png');
+}
+
+function buatPayloadMiniGameV2({
+    accentColor = V2_COLOR_THEME,
+    headerText,
+    imageBuffer = null,
+    imageName = 'minigame-card.png',
+    footerText = null,
+    actionRows = [],
+    ephemeral = false
+}) {
+    const container = new ContainerBuilder()
+        .setAccentColor(accentColor)
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText));
+
+    if (imageBuffer) {
+        container.addMediaGalleryComponents(
+            new MediaGalleryBuilder().addItems(
+                new MediaGalleryItemBuilder().setURL(`attachment://${imageName}`)
+            )
+        );
+    }
+    if (footerText) {
+        container
+            .addSeparatorComponents(new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small))
+            .addTextDisplayComponents(new TextDisplayBuilder().setContent(footerText));
+    }
+    for (const row of actionRows) {
+        container.addActionRowComponents(row);
+    }
+
+    return {
+        components: [container],
+        files: imageBuffer ? [new AttachmentBuilder(imageBuffer, { name: imageName })] : [],
+        attachments: [],
+        flags: ephemeral ? [MessageFlags.IsComponentsV2, MessageFlags.Ephemeral] : MessageFlags.IsComponentsV2
+    };
+}
+
+function warnaStatusV2(status) {
+    if (status === 'win' || status === 'jackpot' || status === 'cashout') return V2_COLOR_SUCCESS;
+    if (status === 'loss') return V2_COLOR_ERROR;
+    if (status === 'draw' || status === 'rolling' || status === 'timeout') return V2_COLOR_WARN;
+    return V2_COLOR_THEME;
 }
 
 function acakSimbolSlot() {
@@ -2312,50 +3766,133 @@ function hitungHadiahSlot(simbol, taruhan) {
     return 0;
 }
 
-function teksSlot(simbol, taruhan, status) {
-    const mesin = `┌─────┬─────┬─────┐\n│  L  │  T  │  N  │\n├─────┼─────┼─────┤\n│ ${simbol.join(' │ ')} │\n└─────┴─────┴─────┘`;
-    return `💰 **L T N SLOTS** 💰\nTaruhan: **${formatUang(taruhan)} koin**\n\`\`\`\n${mesin}\n\`\`\`${status ? `\n${status}` : ''}`;
-}
+function buatPayloadSlotV2({ userId, simbol, taruhan, status, payout = 0, streak = 0, xp = 0, bonusStreakKoin = 0, saldoText = null, actionRows = [], ephemeral = false }) {
+    const imageBuffer = buatGambarSlotHD({ simbol, taruhan, status, payout, streak, xp });
+    const isSpin = status === 'spinning';
+    const headerText = isSpin
+        ? `🎰 **<@${userId}> memutar L T N Slots** • Taruhan **${formatUang(taruhan)} koin**`
+        : status === 'jackpot'
+            ? `🎉 **JACKPOT!** <@${userId}> menang **${formatUang(payout)} koin**!`
+            : status === 'win'
+                ? `✨ <@${userId}> menang **${formatUang(payout)} koin**!`
+                : `💀 **Zonk!** Taruhan **${formatUang(taruhan)} koin** milik <@${userId}> hangus.`;
 
-async function animasikanSlot(perbaruiPesan, taruhan, hasil) {
-    const gulungan = acakSimbolSlot();
-    const berhentiPada = [0, 1, 2];
-    for (let bingkai = 0; bingkai <= berhentiPada[2]; bingkai++) {
-        await jeda(180);
-        for (let kolom = 0; kolom < gulungan.length; kolom++) {
-            if (bingkai === berhentiPada[kolom]) gulungan[kolom] = hasil[kolom];
-            else if (bingkai < berhentiPada[kolom]) gulungan[kolom] = acakSimbolSlot()[0];
-        }
-        await perbaruiPesan(teksSlot(gulungan, taruhan, '⬇️ Gulungan berputar...'));
+    const footerParts = [];
+    if (!isSpin) {
+        if (xp > 0) footerParts.push(`⭐ **+${xp} EXP**`);
+        if (streak >= 2) footerParts.push(`🔥 Win Streak **${streak}×**${bonusStreakKoin > 0 ? ` (+${formatUang(bonusStreakKoin)})` : ''}`);
+        if (saldoText) footerParts.push(`💰 Saldo: **${saldoText}**`);
     }
+    return buatPayloadMiniGameV2({
+        accentColor: warnaStatusV2(status),
+        headerText,
+        imageBuffer,
+        imageName: 'slot-card.png',
+        footerText: footerParts.length ? footerParts.join('  •  ') : null,
+        actionRows,
+        ephemeral
+    });
 }
 
-function buatTampilanMines({ taruhan, jumlahBom, jumlahBerlian, status, aman, bom, pilihan }) {
+function buatPayloadCoinflipV2({ userId, taruhan, status, payout = 0, streak = 0, xp = 0, bonusStreakKoin = 0, spinStep = 0, saldoText = null, actionRows = [], ephemeral = false }) {
+    const imageBuffer = buatGambarCoinflipHD({ status, taruhan, payout, streak, xp, spinStep });
+    const isSpin = status === 'spinning';
+    const headerText = isSpin
+        ? `🪙 **<@${userId}> melempar koin** • Taruhan **${formatUang(taruhan)} koin**`
+        : status === 'win'
+            ? `🎉 **<@${userId}> menang Coinflip!** Hadiah **${formatUang(payout)} koin**`
+            : `💀 **<@${userId}> kalah Coinflip!** Kehilangan **${formatUang(taruhan)} koin**`;
+
+    const footerParts = [];
+    if (!isSpin) {
+        if (xp > 0) footerParts.push(`⭐ **+${xp} EXP**`);
+        if (streak >= 2) footerParts.push(`🔥 Win Streak **${streak}×**${bonusStreakKoin > 0 ? ` (+${formatUang(bonusStreakKoin)})` : ''}`);
+        if (saldoText) footerParts.push(`💰 Saldo: **${saldoText}**`);
+    }
+    return buatPayloadMiniGameV2({
+        accentColor: warnaStatusV2(status),
+        headerText,
+        imageBuffer,
+        imageName: 'coinflip-card.png',
+        footerText: footerParts.length ? footerParts.join('  •  ') : null,
+        actionRows,
+        ephemeral
+    });
+}
+
+function buatPayloadGambleV2({ userId, taruhan, angkaPemain, angkaBot, status, payout = 0, streak = 0, xp = 0, bonusStreakKoin = 0, saldoText = null, actionRows = [], ephemeral = false }) {
+    const imageBuffer = buatGambarGambleHD({ status, angkaPemain, angkaBot, taruhan, payout, streak, xp });
+    const isRoll = status === 'rolling';
+    const headerText = isRoll
+        ? `🎲 **<@${userId}> mengocok dadu Adu Angka** • Taruhan **${formatUang(taruhan)} koin**`
+        : status === 'draw'
+            ? `🤝 **Seri!** Skor **${angkaPemain} vs ${angkaBot}** — taruhan <@${userId}> dikembalikan.`
+            : status === 'win'
+                ? `🎉 **<@${userId}> menang Adu Angka (${angkaPemain} vs ${angkaBot})!** Hadiah **${formatUang(payout)} koin**`
+                : `💀 **<@${userId}> kalah Adu Angka (${angkaPemain} vs ${angkaBot}).**`;
+
+    const footerParts = [];
+    if (!isRoll) {
+        if (xp > 0) footerParts.push(`⭐ **+${xp} EXP**`);
+        if (streak >= 2) footerParts.push(`🔥 Win Streak **${streak}×**${bonusStreakKoin > 0 ? ` (+${formatUang(bonusStreakKoin)})` : ''}`);
+        if (saldoText) footerParts.push(`💰 Saldo: **${saldoText}**`);
+    }
+    return buatPayloadMiniGameV2({
+        accentColor: warnaStatusV2(status),
+        headerText,
+        imageBuffer,
+        imageName: 'gamble-card.png',
+        footerText: footerParts.length ? footerParts.join('  •  ') : null,
+        actionRows,
+        ephemeral
+    });
+}
+
+
+function buatTampilanMines({ userId = null, taruhan, jumlahBom, jumlahBerlian, status, aman, bom, pilihan, streak = 0, xp = 0, saldoText = null, actionRows = [], ephemeral = false }) {
     const pengali = pengaliMines(jumlahBom, jumlahBerlian);
     const cashOut = Math.floor(taruhan * pengali);
-    const formatPengali = (nilai, multiplier) => `${formatUang(nilai)} (${multiplier.toFixed(2)}x)`;
+    const formatPengali = (nilai, multiplier) => `${formatUang(nilai)} (${multiplier.toFixed(2)}×)`;
     const nextPengali = jumlahBerlian < 9 - jumlahBom ? pengaliMines(jumlahBom, jumlahBerlian + 1) : null;
     const nextCashOut = nextPengali === null
-        ? '—'
+        ? 'Maksimal'
         : formatPengali(Math.floor(taruhan * nextPengali), nextPengali);
     const kalah = status === 'loss';
-    const cashOutText = kalah ? '~~0 (0.00x)~~' : formatPengali(cashOut, pengali);
-    const nextText = kalah ? `~~${nextCashOut}~~` : nextCashOut;
-    const image = buatGambarMines({
-        betText: formatUang(taruhan),
-        minesText: String(jumlahBom),
-        cashOutText: cashOutText.replaceAll('~~', ''),
-        nextCashOutText: nextText.replaceAll('~~', ''),
-        status
+    const cashOutText = kalah ? '0 (0.00×)' : formatPengali(cashOut, pengali);
+    const imageBuffer = buatGambarMinesHD({
+        taruhan,
+        jumlahBom,
+        jumlahBerlian,
+        status,
+        cashOutText,
+        nextCashOutText: kalah ? '—' : nextCashOut,
+        streak,
+        xp
     });
-    const embed = new EmbedBuilder()
-        .setColor(THEME_COLOR)
-        .setImage('attachment://mines-card.png');
-    return {
-        embeds: [embed],
-        files: [new AttachmentBuilder(image, { name: 'mines-card.png' })],
-        attachments: []
+
+    const userMention = userId ? `<@${userId}> ` : '';
+    const headerMap = {
+        playing: `💎 **Mines** — ${userMention}pilih kotak aman dan hindari **${jumlahBom} bom**.`,
+        rolling: `🔄 **Mines** — ${userMention}sedang membuka kotak...`,
+        cashout: `💵 **Cash Out!** ${userMention}mengamankan **${formatUang(cashOut)} koin**.`,
+        win: `💎 **JACKPOT MINES!** ${userMention}menyapu seluruh berlian dan menang **${formatUang(cashOut)} koin**!`,
+        loss: `💥 **BOOM!** ${userMention}menginjak ranjau dan kehilangan **${formatUang(taruhan)} koin**.`,
+        timeout: `⏱️ **Mines Timeout** — ${userMention}otomatis Cash Out **${formatUang(cashOut)} koin**.`
     };
+    const footerParts = [];
+    if (xp > 0) footerParts.push(`⭐ **+${xp} EXP**`);
+    if (streak >= 2) footerParts.push(`🔥 Win Streak **${streak}×**`);
+    if (saldoText) footerParts.push(`💰 Saldo: **${saldoText}**`);
+
+    return buatPayloadMiniGameV2({
+        accentColor: warnaStatusV2(status),
+        headerText: headerMap[status] || headerMap.playing,
+        imageBuffer,
+        imageName: 'mines-card.png',
+        footerText: footerParts.length ? footerParts.join('  •  ') : null,
+        actionRows,
+        ephemeral
+    });
 }
 
 function buatKomponenMines({ taruhan, jumlahBom, aman, bom, pilihan, selesai, processing }) {
@@ -2386,14 +3923,16 @@ function buatKomponenMines({ taruhan, jumlahBom, aman, bom, pilihan, selesai, pr
             })
         ));
     }
-    rows.push(new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId('mines-cashout')
-            .setLabel('Cash Out')
-            .setEmoji('💵')
-            .setStyle(ButtonStyle.Success)
-            .setDisabled(selesai || processing)
-    ));
+    if (!selesai) {
+        rows.push(new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId('mines-cashout')
+                .setLabel('Cash Out')
+                .setEmoji('💵')
+                .setStyle(ButtonStyle.Success)
+                .setDisabled(processing)
+        ));
+    }
     return rows;
 }
 
@@ -2506,14 +4045,22 @@ async function jalankanGameUI(interaction, { game, userId, taruhan, jumlahBom = 
     kurangiSaldo(uangData, userId, taruhan);
     if (game === 'mines') {
         pemain.stats.games = (pemain.stats.games || 0) + 1;
+        catatProgresQuest(pemain, 'activity', 1);
         simpanRiwayat(pemain, 'mines mulai', -taruhan, `${jumlahBom} bom`);
     }
     simpanUang();
     simpanOwoState();
     let settled = false;
+    const isModalOrigin = !interaction.isButton();
+    const isFromV2 = Boolean(interaction.message?.flags?.has(MessageFlags.IsComponentsV2));
+    const replyEphemeral = isModalOrigin || Boolean(interaction.message?.flags?.has(MessageFlags.Ephemeral));
     try {
-        if (interaction.isButton()) await interaction.deferUpdate();
-        else await interaction.deferReply({ ephemeral: true });
+        if (interaction.isButton() && isFromV2) {
+            await interaction.deferUpdate();
+        } else {
+            await interaction.deferReply(replyEphemeral ? { flags: MessageFlags.Ephemeral } : {});
+        }
+        const editEphemeral = !isFromV2 && replyEphemeral;
 
         if (game === 'mines') {
             const aman = new Set();
@@ -2526,14 +4073,22 @@ async function jalankanGameUI(interaction, { game, userId, taruhan, jumlahBom = 
             const buatGrid = () => buatKomponenMines({
                 taruhan, jumlahBom, aman, bom, pilihan: pilihanKotak, selesai, processing
             });
-            const buatKartu = status => buatTampilanMines({
-                taruhan, jumlahBom, jumlahBerlian: aman.size, status, aman, bom, pilihan: pilihanKotak
+            const buatKartu = (status, extra = {}) => buatTampilanMines({
+                userId,
+                taruhan,
+                jumlahBom,
+                jumlahBerlian: aman.size,
+                status,
+                aman,
+                bom,
+                pilihan: pilihanKotak,
+                streak: extra.streak || 0,
+                xp: extra.xp || 0,
+                saldoText: extra.saldoText || null,
+                actionRows: extra.actionRows || buatGrid(),
+                ephemeral: extra.ephemeral ?? editEphemeral
             });
-            const gameMessage = await interaction.editReply({
-                content: '',
-                ...buatKartu('playing'),
-                components: buatGrid()
-            });
+            const gameMessage = await interaction.editReply(buatKartu('playing'));
             const collector = gameMessage.createMessageComponentCollector({
                 time: 120000,
                 filter: component => component.customId.startsWith('mines-')
@@ -2550,18 +4105,27 @@ async function jalankanGameUI(interaction, { game, userId, taruhan, jumlahBom = 
                     }
                     if (component.customId === 'mines-cashout') {
                         const hadiah = hitungCashOut();
+                        const menang = aman.size > 0;
+                        if (menang) {
+                            pemain.gameWinStreak = (pemain.gameWinStreak || 0) + 1;
+                            pemain.bestGameStreak = Math.max(pemain.bestGameStreak || 0, pemain.gameWinStreak);
+                        }
                         tambahSaldo(uangData, userId, hadiah);
                         simpanRiwayat(pemain, 'mines cash out', hadiah - taruhan, `${aman.size} berlian, ${jumlahBom} bom`);
                         simpanUang();
                         simpanOwoState();
+                        const memberMines = component.member || interaction.member || await guild.members.fetch(userId).catch(() => null);
+                        const xpRes = await tambahXpPemain(memberMines, pemain, menang ? 10 + Math.min(10, aman.size * 2) : 0, interaction.channel);
                         settled = true;
                         selesai = true;
                         collector.stop('selesai');
-                        await component.update({
-                            content: '',
-                            ...buatKartu('cashout'),
-                            components: [...buatGrid(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
-                        });
+                        await component.update(buatKartu('cashout', {
+                            streak: pemain.gameWinStreak,
+                            xp: xpRes.xpDiterima,
+                            saldoText: tampilkanSaldo(userId, uangData[userId]),
+                            actionRows: [...buatGrid(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))],
+                            ephemeral: false
+                        }));
                         return;
                     }
                     const nomor = Number(component.customId.slice('mines-cell-'.length));
@@ -2572,51 +4136,50 @@ async function jalankanGameUI(interaction, { game, userId, taruhan, jumlahBom = 
                     processing = true;
                     collector.resetTimer();
                     pilihanKotak.set(nomor, 'rolling');
-                    await component.update({
-                        content: '',
-                        ...buatKartu('rolling'),
-                        components: buatGrid()
-                    });
-                    await jeda(700);
+                    await component.update(buatKartu('rolling', { ephemeral: false }));
+                    await jeda(650);
                     if (bom.has(nomor)) {
                         pilihanKotak.set(nomor, 'mine');
+                        pemain.gameWinStreak = 0;
                         selesai = true;
                         simpanRiwayat(pemain, 'mines kalah', -taruhan, `${aman.size} berlian, ${jumlahBom} bom`);
                         simpanUang();
                         simpanOwoState();
                         settled = true;
                         collector.stop('selesai');
-                        await component.editReply({
-                            content: '',
-                            ...buatKartu('loss'),
-                            components: [...buatGrid(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
-                        });
+                        await component.editReply(buatKartu('loss', {
+                            saldoText: tampilkanSaldo(userId, uangData[userId]),
+                            actionRows: [...buatGrid(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))],
+                            ephemeral: false
+                        }));
                         return;
                     }
                     aman.add(nomor);
                     pilihanKotak.set(nomor, 'diamond');
                     if (aman.size === 9 - jumlahBom) {
                         const hadiah = hitungCashOut();
+                        pemain.gameWinStreak = (pemain.gameWinStreak || 0) + 1;
+                        pemain.bestGameStreak = Math.max(pemain.bestGameStreak || 0, pemain.gameWinStreak);
                         tambahSaldo(uangData, userId, hadiah);
                         simpanRiwayat(pemain, 'mines jackpot', hadiah - taruhan, `${aman.size} berlian, ${jumlahBom} bom`);
                         simpanUang();
                         simpanOwoState();
+                        const memberMines = component.member || interaction.member || await guild.members.fetch(userId).catch(() => null);
+                        const xpRes = await tambahXpPemain(memberMines, pemain, 20, interaction.channel);
                         settled = true;
                         selesai = true;
                         collector.stop('selesai');
-                        await component.editReply({
-                            content: '',
-                            ...buatKartu('win'),
-                            components: [...buatGrid(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
-                        });
+                        await component.editReply(buatKartu('win', {
+                            streak: pemain.gameWinStreak,
+                            xp: xpRes.xpDiterima,
+                            saldoText: tampilkanSaldo(userId, uangData[userId]),
+                            actionRows: [...buatGrid(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))],
+                            ephemeral: false
+                        }));
                         return;
                     }
                     processing = false;
-                    await component.editReply({
-                        content: '',
-                        ...buatKartu('playing'),
-                        components: buatGrid()
-                    });
+                    await component.editReply(buatKartu('playing', { ephemeral: false }));
                 } catch (error) {
                     console.error('Gagal memproses interaksi Mines dashboard:', error);
                     processing = false;
@@ -2635,11 +4198,11 @@ async function jalankanGameUI(interaction, { game, userId, taruhan, jumlahBom = 
                 settled = true;
                 selesai = true;
                 try {
-                    await gameMessage.edit({
-                        content: '',
-                        ...buatKartu('timeout'),
-                        components: [...buatGrid(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
-                    });
+                    await gameMessage.edit(buatKartu('timeout', {
+                        saldoText: tampilkanSaldo(userId, uangData[userId]),
+                        actionRows: [...buatGrid(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))],
+                        ephemeral: false
+                    }));
                 } catch (error) {
                     console.error('Gagal menyelesaikan Mines setelah timeout:', error);
                 }
@@ -2647,65 +4210,117 @@ async function jalankanGameUI(interaction, { game, userId, taruhan, jumlahBom = 
             return;
         }
 
-        let perubahanSaldo = 0;
-        let hasilDetail = '';
-        let narasi = '';
+        let payloadAkhir = null;
+        const memberGame = interaction.member || await guild.members.fetch(userId).catch(() => null);
         if (game === 'cf') {
-            await interaction.editReply({ content: 'The coin spins... 🪙' });
-            for (const bingkai of ['⚪', '🟡', '⚪']) {
-                await jeda(400);
-                await interaction.editReply({ content: `The coin spins... ${bingkai}` });
+            await interaction.editReply(buatPayloadCoinflipV2({ userId, taruhan, status: 'spinning', spinStep: 0, ephemeral: editEphemeral }));
+            for (const step of [1, 2]) {
+                await jeda(420);
+                await interaction.editReply(buatPayloadCoinflipV2({ userId, taruhan, status: 'spinning', spinStep: step, ephemeral: editEphemeral }));
             }
-            hasilDetail = Math.random() < 0.5 ? 'light' : 'dark';
-            const menang = hasilDetail === 'light';
-            const hadiah = menang ? taruhan * 2 : 0;
-            perubahanSaldo = hadiah - taruhan;
-            tambahSaldo(uangData, userId, hadiah);
-            hasilDetail = menang ? 'menang' : 'kalah';
-            narasi = menang ? `Menang ${formatUang(hadiah)} koin` : `Kalah ${formatUang(taruhan)} koin`;
+            const menang = Math.random() < 0.5;
+            const hadiahDasar = menang ? taruhan * 2 : 0;
+            const infoHasil = await selesaikanHasilMiniGame({
+                member: memberGame,
+                pemain,
+                uangData,
+                userId,
+                game: 'cf',
+                taruhan,
+                menang,
+                payoutDasar: hadiahDasar,
+                detail: menang ? 'menang' : 'kalah',
+                notifyChannel: interaction.channel
+            });
+            payloadAkhir = buatPayloadCoinflipV2({
+                userId,
+                taruhan,
+                status: menang ? 'win' : 'loss',
+                payout: infoHasil.payoutTotal,
+                streak: infoHasil.streak,
+                xp: infoHasil.xpDiterima,
+                bonusStreakKoin: infoHasil.bonusStreakKoin,
+                saldoText: tampilkanSaldo(userId, uangData[userId]),
+                actionRows: tombolMainLagi(userId, 'cf', taruhan),
+                ephemeral: editEphemeral
+            });
         } else if (game === 'slot') {
             const hasil = acakSimbolSlot();
-            await interaction.editReply({
-                content: teksSlot(acakSimbolSlot(), taruhan, '⬇️ Gulungan berputar...')
+            await interaction.editReply(buatPayloadSlotV2({ userId, simbol: acakSimbolSlot(), taruhan, status: 'spinning', ephemeral: editEphemeral }));
+            for (let step = 0; step < 2; step++) {
+                await jeda(400);
+                const frame = hasil.map((s, idx) => (idx <= step ? s : acakSimbolSlot()[0]));
+                await interaction.editReply(buatPayloadSlotV2({ userId, simbol: frame, taruhan, status: 'spinning', ephemeral: editEphemeral }));
+            }
+            const hadiahDasar = hitungHadiahSlot(hasil, taruhan);
+            const infoHasil = await selesaikanHasilMiniGame({
+                member: memberGame,
+                pemain,
+                uangData,
+                userId,
+                game: 'slot',
+                taruhan,
+                menang: hadiahDasar > 0,
+                payoutDasar: hadiahDasar,
+                detail: hasil.join(' '),
+                notifyChannel: interaction.channel
             });
-            await animasikanSlot(content => interaction.editReply({ content }), taruhan, hasil);
-            const hadiah = hitungHadiahSlot(hasil, taruhan);
-            perubahanSaldo = hadiah - taruhan;
-            tambahSaldo(uangData, userId, hadiah);
-            hasilDetail = hasil.join(' ');
-            narasi = hadiah > taruhan ? `🎉 Jackpot! Hadiah **${formatUang(hadiah)} koin**.` : hadiah > 0 ? `✨ Menang **${formatUang(hadiah)} koin**.` : `💀 Zonk! Taruhan **${formatUang(taruhan)} koin** hilang.`;
+            const statusSlot = hadiahDasar >= taruhan * 5 ? 'jackpot' : hadiahDasar > 0 ? 'win' : 'loss';
+            payloadAkhir = buatPayloadSlotV2({
+                userId,
+                simbol: hasil,
+                taruhan,
+                status: statusSlot,
+                payout: infoHasil.payoutTotal,
+                streak: infoHasil.streak,
+                xp: infoHasil.xpDiterima,
+                bonusStreakKoin: infoHasil.bonusStreakKoin,
+                saldoText: tampilkanSaldo(userId, uangData[userId]),
+                actionRows: tombolMainLagi(userId, 'slot', taruhan),
+                ephemeral: editEphemeral
+            });
         } else {
-            let angkaPemain = 0;
-            let angkaBot = 0;
-            for (let putaran = 0; putaran < 5; putaran++) {
+            let angkaPemain = Math.floor(Math.random() * 101);
+            let angkaBot = Math.floor(Math.random() * 101);
+            await interaction.editReply(buatPayloadGambleV2({ userId, taruhan, angkaPemain, angkaBot, status: 'rolling', ephemeral: editEphemeral }));
+            for (let putaran = 0; putaran < 2; putaran++) {
+                await jeda(420);
                 angkaPemain = Math.floor(Math.random() * 101);
                 angkaBot = Math.floor(Math.random() * 101);
-                await jeda(350);
-                await interaction.editReply({ content: `🎲 **ADU ANGKA** — taruhan **${formatUang(taruhan)} koin**\nKamu: **${angkaPemain}** | Lawan: **${angkaBot}**` });
+                await interaction.editReply(buatPayloadGambleV2({ userId, taruhan, angkaPemain, angkaBot, status: 'rolling', ephemeral: editEphemeral }));
             }
             const menang = angkaPemain > angkaBot;
             const seri = angkaPemain === angkaBot;
-            perubahanSaldo = seri ? 0 : menang ? taruhan : -taruhan;
-            if (menang) tambahSaldo(uangData, userId, taruhan * 2);
-            else if (seri) tambahSaldo(uangData, userId, taruhan);
-            hasilDetail = `${angkaPemain} vs ${angkaBot}`;
-            narasi = seri ? '🤝 Seri! Taruhan dikembalikan.' : menang ? `🎉 Kamu menang **${formatUang(taruhan)} koin**!` : `💀 Kamu kalah **${formatUang(taruhan)} koin**.`;
+            const infoHasil = await selesaikanHasilMiniGame({
+                member: memberGame,
+                pemain,
+                uangData,
+                userId,
+                game: 'gamble',
+                taruhan,
+                menang,
+                seri,
+                payoutDasar: menang ? taruhan * 2 : 0,
+                detail: `${angkaPemain} vs ${angkaBot}`,
+                notifyChannel: interaction.channel
+            });
+            payloadAkhir = buatPayloadGambleV2({
+                userId,
+                taruhan,
+                angkaPemain,
+                angkaBot,
+                status: seri ? 'draw' : menang ? 'win' : 'loss',
+                payout: infoHasil.payoutTotal,
+                streak: infoHasil.streak,
+                xp: infoHasil.xpDiterima,
+                bonusStreakKoin: infoHasil.bonusStreakKoin,
+                saldoText: tampilkanSaldo(userId, uangData[userId]),
+                actionRows: tombolMainLagi(userId, 'gamble', taruhan),
+                ephemeral: editEphemeral
+            });
         }
-        pemain.stats.games = (pemain.stats.games || 0) + 1;
-        simpanRiwayat(pemain, game === 'cf' ? 'coinflip' : game, perubahanSaldo, hasilDetail);
-        simpanUang();
-        simpanOwoState();
         settled = true;
-        const hasil = game === 'slot'
-            ? teksSlot(hasilDetail.split(' '), taruhan, narasi)
-            : `🎲 **${hasilDetail}**\n${narasi}`;
-        await interaction.editReply({
-            content: game === 'cf'
-                ? teksHasilCoinflip(userId, taruhan, perubahanSaldo > 0)
-                : `${hasil}\n💰 Saldo: **${tampilkanSaldo(userId, uangData[userId])}**.`,
-            embeds: [],
-            components: game === 'cf' ? [] : tombolMainLagi(userId, game, taruhan)
-        });
+        await interaction.editReply(payloadAkhir);
     } catch (error) {
         if (!settled) {
             tambahSaldo(uangData, userId, taruhan);
@@ -2715,10 +4330,11 @@ async function jalankanGameUI(interaction, { game, userId, taruhan, jumlahBom = 
         }
         console.error(`Gagal menjalankan game UI ${game}:`, error);
         if (interaction.deferred || interaction.replied) {
-            await interaction.editReply({
-                content: settled ? 'Hasil sudah disimpan, tetapi pesan gagal diperbarui.' : 'Permainan gagal diproses; taruhan telah dikembalikan.',
-                components: []
-            }).catch(replyError => console.error('Gagal memberi status game UI:', replyError));
+            await interaction.editReply(buatPayloadMiniGameV2({
+                accentColor: V2_COLOR_ERROR,
+                headerText: settled ? '⚠️ Hasil sudah disimpan, tetapi tampilan gagal diperbarui.' : '⚠️ Permainan gagal diproses; taruhan telah dikembalikan.',
+                ephemeral: !isFromV2 && replyEphemeral
+            })).catch(replyError => console.error('Gagal memberi status game UI:', replyError));
         } else {
             await interaction.reply({ content: 'Permainan gagal diproses.', ephemeral: true }).catch(replyError => console.error('Gagal membalas game UI:', replyError));
         }
@@ -2813,8 +4429,10 @@ async function berikanRoleLevelJikaAda(member, targetLevel) {
 }
 
 async function tambahXpPemain(member, pemain, jumlahXp, notifyChannel = null) {
-    if (!pemain || !Number.isFinite(jumlahXp) || jumlahXp <= 0) return { naikLevel: false, newRoles: [] };
-    pemain.xp = (pemain.xp || 0) + Math.floor(jumlahXp);
+    if (!pemain || !Number.isFinite(jumlahXp) || jumlahXp <= 0) return { naikLevel: false, newRoles: [], xpDiterima: 0 };
+    const boostAktif = Number(pemain.xpBoostUntil || 0) > Date.now();
+    const xpFinal = Math.floor(jumlahXp) * (boostAktif ? 2 : 1);
+    pemain.xp = (pemain.xp || 0) + xpFinal;
     let naikLevel = false;
     while (pemain.xp >= xpUntukLevel(pemain.level)) {
         pemain.xp -= xpUntukLevel(pemain.level);
@@ -2822,7 +4440,7 @@ async function tambahXpPemain(member, pemain, jumlahXp, notifyChannel = null) {
         naikLevel = true;
     }
     simpanOwoState();
-    if (!naikLevel) return { naikLevel: false, newRoles: [] };
+    if (!naikLevel) return { naikLevel: false, newRoles: [], xpDiterima: xpFinal };
 
     const newRoles = member ? await berikanRoleLevelJikaAda(member, pemain.level) : [];
     if (notifyChannel && member) {
@@ -2842,7 +4460,7 @@ async function tambahXpPemain(member, pemain, jumlahXp, notifyChannel = null) {
             console.error('Gagal mengirim pengumuman level:', error);
         }
     }
-    return { naikLevel: true, newRoles };
+    return { naikLevel: true, newRoles, xpDiterima: xpFinal };
 }
 
 async function berikanXP(message, pemain) {
@@ -2851,8 +4469,35 @@ async function berikanXP(message, pemain) {
     if (sekarang - (pemain.lastXpAt || 0) < 60000) return;
     pemain.lastXpAt = sekarang;
     pemain.stats.messages = (pemain.stats.messages || 0) + 1;
+    catatProgresQuest(pemain, 'chat', 1);
     const tambahanXp = 10 + Math.floor(Math.random() * 11);
     await tambahXpPemain(message.member, pemain, tambahanXp, message.channel);
+}
+
+async function prosesTickVoiceXP() {
+    for (const guild of client.guilds.cache.values()) {
+        try {
+            const serverData = ambilDataServer(guild.id);
+            for (const channel of guild.channels.cache.values()) {
+                if (!channel || ![ChannelType.GuildVoice, ChannelType.GuildStageVoice].includes(channel.type)) continue;
+                if (guild.afkChannelId && channel.id === guild.afkChannelId) continue;
+                const eligibleMembers = [...channel.members.values()].filter(m =>
+                    m?.user &&
+                    !m.user.bot &&
+                    !m.voice?.selfDeaf &&
+                    !m.voice?.serverDeaf &&
+                    !serverData.users?.[m.id]?.afk
+                );
+                if (eligibleMembers.length < 2) continue;
+                for (const member of eligibleMembers) {
+                    const pemain = ambilDataPemain(serverData, member.id, guild.id);
+                    await tambahXpPemain(member, pemain, 15, null);
+                }
+            }
+        } catch (error) {
+            console.error(`Gagal memproses voice XP di server ${guild?.id}:`, error);
+        }
+    }
 }
 
 // ==========================================
@@ -2913,32 +4558,33 @@ function ambilRoleHadiahTertinggi(guild, serverData, level) {
 }
 
 async function buatGambarRankCard({ member, pemain, rank, saldo, highestReward = null }) {
+    const tema = RANK_THEMES[pemain?.rankTheme] || RANK_THEMES.pink;
     const width = 880;
     const height = 260;
     const canvas = createCanvas(width, height);
     const ctx = canvas.getContext('2d');
 
     const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-    bgGrad.addColorStop(0, '#10121c');
-    bgGrad.addColorStop(0.55, '#19172a');
-    bgGrad.addColorStop(1, '#22152d');
+    bgGrad.addColorStop(0, tema.bg1);
+    bgGrad.addColorStop(0.55, tema.bg2);
+    bgGrad.addColorStop(1, tema.bg3);
     ctx.fillStyle = bgGrad;
     gambarKotakMelengkung(ctx, 0, 0, width, height, 24);
     ctx.fill();
 
     const pinkGlow = ctx.createRadialGradient(140, 120, 10, 140, 120, 260);
-    pinkGlow.addColorStop(0, 'rgba(253, 77, 223, 0.28)');
-    pinkGlow.addColorStop(1, 'rgba(253, 77, 223, 0)');
+    pinkGlow.addColorStop(0, tema.glow1);
+    pinkGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = pinkGlow;
     ctx.fillRect(0, 0, width, height);
 
     const violetGlow = ctx.createRadialGradient(780, 40, 10, 780, 40, 260);
-    violetGlow.addColorStop(0, 'rgba(139, 92, 246, 0.24)');
-    violetGlow.addColorStop(1, 'rgba(139, 92, 246, 0)');
+    violetGlow.addColorStop(0, tema.glow2);
+    violetGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = violetGlow;
     ctx.fillRect(0, 0, width, height);
 
-    ctx.strokeStyle = 'rgba(253, 77, 223, 0.5)';
+    ctx.strokeStyle = tema.border;
     ctx.lineWidth = 3;
     gambarKotakMelengkung(ctx, 1.5, 1.5, width - 3, height - 3, 24);
     ctx.stroke();
@@ -2961,7 +4607,7 @@ async function buatGambarRankCard({ member, pemain, rank, saldo, highestReward =
     ctx.save();
     ctx.beginPath();
     ctx.arc(centerX, centerY, avatarSize / 2 + 6, 0, Math.PI * 2);
-    ctx.fillStyle = '#fd4ddf';
+    ctx.fillStyle = tema.accent;
     ctx.fill();
     ctx.restore();
 
@@ -3015,16 +4661,16 @@ async function buatGambarRankCard({ member, pemain, rank, saldo, highestReward =
     const rankBadgeX = levelBadgeX - 12 - rankBadgeW;
     const badgeY = 44;
 
-    ctx.fillStyle = '#fd4ddf';
+    ctx.fillStyle = tema.accent;
     gambarKotakMelengkung(ctx, levelBadgeX, badgeY, levelBadgeW, badgeH, 12);
     ctx.fill();
-    ctx.fillStyle = '#120f1d';
+    ctx.fillStyle = tema.badgeText;
     ctx.fillText(levelLabel, levelBadgeX + 16, badgeY + 26);
 
     ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
     gambarKotakMelengkung(ctx, rankBadgeX, badgeY, rankBadgeW, badgeH, 12);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(253, 77, 223, 0.6)';
+    ctx.strokeStyle = tema.badgeBorder;
     ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.fillStyle = '#ffffff';
@@ -3043,21 +4689,22 @@ async function buatGambarRankCard({ member, pemain, rank, saldo, highestReward =
     // Reward role & quick stats
     const rewardText = highestReward
         ? `★ ${highestReward.role.name} (Lv.${highestReward.level})`
-        : 'Little Nook Member';
+        : `${tema.name} • Little Nook`;
     ctx.font = 'bold 17px sans-serif';
     const rewardChipW = Math.min(340, ctx.measureText(rewardText).width + 26);
-    ctx.fillStyle = 'rgba(253, 77, 223, 0.16)';
+    ctx.fillStyle = tema.chipBg;
     gambarKotakMelengkung(ctx, textStartX, 118, rewardChipW, 30, 9);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(253, 77, 223, 0.45)';
+    ctx.strokeStyle = tema.chipBorder;
     ctx.lineWidth = 1;
     ctx.stroke();
-    ctx.fillStyle = '#f9a8f0';
+    ctx.fillStyle = tema.chipText;
     ctx.fillText(potongTeksCanvas(ctx, rewardText, rewardChipW - 20), textStartX + 13, 139);
 
     ctx.font = '17px sans-serif';
     ctx.fillStyle = '#cdd6f4';
-    const statsLine = `Pesan: ${formatUang(pemain.stats.messages || 0)}   •   Kerja: ${formatUang(pemain.stats.works || 0)}   •   Saldo: ${saldoTidakTerbatas(member.id) ? 'Unlimited' : `${formatUang(saldo)} koin`}`;
+    const boostBadge = Number(pemain?.xpBoostUntil || 0) > Date.now() ? '   •   ⚡ 2x EXP' : '';
+    const statsLine = `Pesan: ${formatUang(pemain.stats.messages || 0)}   •   Kerja: ${formatUang(pemain.stats.works || 0)}   •   Saldo: ${saldoTidakTerbatas(member.id) ? 'Unlimited' : `${formatUang(saldo)} koin`}${boostBadge}`;
     ctx.fillText(potongTeksCanvas(ctx, statsLine, width - 44 - textStartX), textStartX, 174);
 
     // XP Bar
@@ -3076,8 +4723,8 @@ async function buatGambarRankCard({ member, pemain, rank, saldo, highestReward =
     if (ratio > 0) {
         const fillW = Math.max(barH, Math.round(barW * ratio));
         const barGrad = ctx.createLinearGradient(barX, barY, barX + fillW, barY);
-        barGrad.addColorStop(0, '#fd4ddf');
-        barGrad.addColorStop(1, '#ff94ef');
+        barGrad.addColorStop(0, tema.accent);
+        barGrad.addColorStop(1, tema.accentLight);
         ctx.fillStyle = barGrad;
         gambarKotakMelengkung(ctx, barX, barY, fillW, barH, 13);
         ctx.fill();
@@ -4326,6 +5973,12 @@ client.on('clientReady', async () => {
             }, 30 * 60 * 1000);
             if (typeof memoryMaintenanceInterval.unref === 'function') memoryMaintenanceInterval.unref();
         }
+        if (!voiceXpInterval) {
+            voiceXpInterval = setInterval(() => {
+                void prosesTickVoiceXP();
+            }, 2 * 60 * 1000);
+            if (typeof voiceXpInterval.unref === 'function') voiceXpInterval.unref();
+        }
         try {
             await kirimDenganRetry(() => client.application.commands.set([]), { label: 'Hapus slash global' });
         } catch (error) {
@@ -4377,7 +6030,7 @@ async function prosesPesan(message) {
             }
             const pingMs = Math.max(0, Math.round(client.ws.ping));
             const mentionEmbed = new EmbedBuilder()
-                .setColor(0x2b2d31)
+                .setColor(THEME_COLOR)
                 .setAuthor({
                     name: 'Little Nook',
                     iconURL: client.user.displayAvatarURL({ size: 256 })
@@ -4452,7 +6105,7 @@ async function prosesPesan(message) {
                     return `💤 **${amanUntukTeksDiscord(user.username)}** sedang **AFK** sejak <t:${sinceUnix}:R>\nAlasan: **${amanUntukTeksDiscord(afk.reason)}**`;
                 }).join('\n\n');
                 const afkEmbed = new EmbedBuilder()
-                    .setColor(0x2b2d31)
+                    .setColor(THEME_COLOR)
                     .setDescription(deskripsiAfk);
                 message.reply({
                     embeds: [afkEmbed],
@@ -5552,7 +7205,12 @@ async function prosesPesan(message) {
             const menit = Math.ceil((hasilDaily.sisaCooldown % (60 * 60 * 1000)) / (60 * 1000));
             return message.reply(`⏳ Kamu sudah mengambil daily. Coba lagi dalam **${jam} jam ${menit} menit**.`);
         }
-        return message.reply(`🎁 Daily streak **${hasilDaily.streak} hari**! Kamu mendapatkan **${formatUang(hasilDaily.hadiah)} koin**. Saldo sekarang: **${tampilkanSaldo(userId, hasilDaily.saldo)}**.`);
+        const shieldNote = hasilDaily.shieldUsed ? '\n🛡️ **Pelindung Streak** otomatis menyelamatkan streak kamu!' : '';
+        return message.reply(`🎁 Daily streak **${hasilDaily.streak} hari**! Kamu mendapatkan **${formatUang(hasilDaily.hadiah)} koin**. Saldo sekarang: **${tampilkanSaldo(userId, hasilDaily.saldo)}**.${shieldNote}`);
+    }
+
+    if (command === 'quest' || command === 'misi') {
+        return message.reply(buatPayloadQuest(guildId, userId, statePemain));
     }
 
     if (command === 'send' || command === 'pay' || command === 'transfer') {
@@ -5649,10 +7307,7 @@ async function prosesPesan(message) {
     }
 
     if (command === 'shop' || command === 'toko') {
-        const daftarBarang = Object.entries(ITEM_TOKO)
-            .map(([id, item]) => `• **${id}** — ${formatUang(item.harga)} koin\n  ${item.deskripsi}`)
-            .join('\n');
-        return message.reply(`🛒 **TOKO SERVER**\n${daftarBarang}\nBeli dengan \`ltn buy <barang> [jumlah]\`.`);
+        return message.reply(buatPayloadToko(guildId, userId, serverData, statePemain, uangData));
     }
 
     if (command === 'buy' || command === 'beli') {
@@ -5674,55 +7329,66 @@ async function prosesPesan(message) {
     }
 
     if (command === 'inventory' || command === 'inv' || command === 'tas') {
-        const items = Object.entries(statePemain.inventory).filter(([, jumlah]) => jumlah > 0);
-        if (items.length === 0) return message.reply('🎒 Inventory kamu kosong. Cek `ltn shop` untuk membeli item.');
-        return message.reply(`🎒 **INVENTORY ${message.author.username}**\n${items.map(([id, jumlah]) => `• **${ITEM_TOKO[id]?.nama || id}** ×${formatUang(jumlah)}`).join('\n')}`);
+        return message.reply(buatPayloadInventory(guildId, userId, statePemain));
     }
 
     if (command === 'use' || command === 'pakai') {
-        const idItem = args[0]?.toLowerCase();
-        if (idItem !== 'umpan') return message.reply('⚠️ Item itu tidak bisa digunakan. Item yang tersedia: `umpan`.');
-        if ((statePemain.inventory.umpan || 0) < 1) return message.reply('❌ Kamu tidak punya umpan. Beli di `ltn shop`.');
-        if (statePemain.huntBoost) return message.reply('ℹ️ Umpanmu sudah aktif untuk perburuan berikutnya.');
-        statePemain.inventory.umpan--;
-        statePemain.huntBoost = true;
-        simpanOwoState();
-        return message.reply('🪤 Umpan hoki dipasang. Peluang hewan langka meningkat pada perburuan berikutnya.');
+        const res = pakaiItemInventory({
+            serverData,
+            pemain: statePemain,
+            uangData,
+            userId,
+            idItem: args[0]
+        });
+        return message.reply(res.message);
     }
 
     if (command === 'hunt') {
-        const hasilHunt = berburu(serverData, statePemain, guildId, userId);
+        const hasilHunt = berburu(serverData, statePemain, guildId, userId, uangData);
         if (!hasilHunt.ok) return message.reply(`⏳ Kamu perlu istirahat **${Math.ceil(hasilHunt.sisaCooldown / 1000)} detik** sebelum berburu lagi.`);
+        const xpRes = await tambahXpPemain(message.member, statePemain, hasilHunt.huntXp, message.channel);
+        const tangkapanText = hasilHunt.extraHewan
+            ? `**${hasilHunt.hewan.nama}** (*${hasilHunt.hewan.kelangkaan}*) + **${hasilHunt.extraHewan.nama}** (*${hasilHunt.extraHewan.kelangkaan}*) 🔥 **DOUBLE CATCH!**`
+            : `**${hasilHunt.hewan.nama}**! Kelangkaan: **${hasilHunt.hewan.kelangkaan}**`;
+        const nilaiTotal = hasilHunt.hewan.nilai + (hasilHunt.extraHewan?.nilai || 0);
+        const dexText = hasilHunt.newSpecies.length ? `\n📖 Spesies baru terbuka di Dex: **${hasilHunt.newSpecies.join(', ')}**!` : '';
+        const msText = hasilHunt.milestonesHit.length
+            ? `\n🏆 Milestone Dex: **${hasilHunt.milestonesHit.map(m => `${m.label} (+${formatUang(m.coins)} koin)`).join(', ')}**!`
+            : '';
         return message.reply({
-            content: `🏹 Kamu berburu dan mendapatkan **${hasilHunt.hewan.nama}**! Kelangkaan: **${hasilHunt.hewan.kelangkaan}**.${hasilHunt.pakaiUmpan ? ' 🪤 Umpan hoki digunakan.' : ''} Nilai jual: **${formatUang(hasilHunt.hewan.nilai)} koin**.`,
+            content: `🏹 Kamu berburu dan mendapatkan ${tangkapanText}.${hasilHunt.pakaiUmpan ? ' 🪤 Umpan hoki digunakan.' : ''} Nilai jual: **${formatUang(nilaiTotal)} koin** • ⭐ **+${xpRes.xpDiterima} EXP**.${dexText}${msText}`,
             components: tombolMainLagi(userId, 'hunt', 0)
         });
     }
 
     if (command === 'zoo') {
-        const koleksi = Object.entries(statePemain.zoo).filter(([, jumlah]) => Number.isSafeInteger(jumlah) && jumlah > 0);
-        if (koleksi.length === 0) return message.reply('🦒 Zoo kamu masih kosong. Ketik `ltn hunt` untuk berburu!');
-        const isiZoo = koleksi.map(([nama, jumlah]) => {
-            const hewan = HEWAN.find(item => item.nama === nama);
-            return `• **${nama}** ×${formatUang(jumlah)}${hewan ? ` — ${hewan.kelangkaan}` : ''}`;
-        }).join('\n');
-        return message.reply(`🦒 **Zoo milik ${message.author.username}**\n${isiZoo}`);
+        return message.reply(buatPayloadZoo(guildId, userId, message.member, statePemain));
+    }
+
+    if (command === 'dex' || command === 'ensiklopedia') {
+        return message.reply(buatPayloadZooDex(guildId, userId, message.member, statePemain));
     }
 
     if (command === 'sell') {
-        if (args[0]?.toLowerCase() !== 'all') return message.reply('⚠️ Gunakan `ltn sell all` untuk menjual seluruh hewan di zoo.');
-        const hasilJual = jualZoo(statePemain, uangData, userId);
+        const mode = args[0]?.toLowerCase();
+        if (!['all', 'duplikat', 'dupes', 'dupe'].includes(mode)) {
+            return message.reply('⚠️ Gunakan `ltn sell all` untuk menjual semua hewan, atau `ltn sell duplikat` untuk menjual duplikatnya saja.');
+        }
+        const hasilJual = mode === 'all'
+            ? jualZoo(statePemain, uangData, userId)
+            : jualDuplikatZoo(statePemain, uangData, userId);
         if (!hasilJual.ok) {
             if (hasilJual.reason === 'saldo_limit') return message.reply('⚠️ Saldo setelah penjualan melewati batas aman; tidak ada hewan yang dijual.');
             if (hasilJual.reason === 'overflow') return message.reply('⚠️ Nilai zoo melewati batas aman; tidak ada hewan yang dijual.');
+            if (hasilJual.reason === 'no_dupes') return message.reply('🦒 Belum ada hewan duplikat yang bisa dijual (koleksi tiap jenis masih ≤ 1).');
             return message.reply('🦒 Tidak ada hewan yang bisa dijual.');
         }
-        return message.reply(`💰 Berhasil menjual **${formatUang(hasilJual.hewanTerjual)} hewan** seharga **${formatUang(hasilJual.hasilJual)} koin**.`);
+        return message.reply(`💰 Berhasil menjual **${formatUang(hasilJual.hewanTerjual)} ${mode === 'all' ? 'hewan' : 'hewan duplikat'}** seharga **${formatUang(hasilJual.hasilJual)} koin**.`);
     }
 
     if (command === 'cf' || command === 'coinflip') {
         const taruhan = parseJumlah(args[0], uangData[userId]);
-        if (!taruhan) return message.reply('⚠️ Masukkan taruhan positif atau `all`.');
+        if (!taruhan) return message.reply('⚠️ Masukkan taruhan positif atau `all`. Contoh: `ltn cf 1.000`');
         if (!cukupSaldo(uangData, userId, taruhan)) return message.reply('❌ Koin kamu tidak cukup.');
         if (!Number.isSafeInteger(taruhan * 2)) return message.reply('⚠️ Taruhan terlalu besar untuk diproses dengan aman.');
         if (!saldoTidakTerbatas(userId) && !Number.isSafeInteger(uangData[userId] + taruhan)) {
@@ -5734,30 +7400,53 @@ async function prosesPesan(message) {
         kurangiSaldo(uangData, userId, taruhan);
         simpanUang();
         let taruhanDiselesaikan = false;
+        let pesanKoin = null;
         try {
-            const pesanKoin = await message.reply('The coin spins... 🪙');
-            const bingkaiKoin = ['⚪', '🟡', '⚪', '🟡', '⚪'];
-            for (const bingkai of bingkaiKoin) {
-                await jeda(400);
-                await pesanKoin.edit(`The coin spins... ${bingkai}`);
+            pesanKoin = await message.reply(buatPayloadCoinflipV2({ userId, taruhan, status: 'spinning', spinStep: 0 }));
+            for (const step of [1, 2]) {
+                await jeda(420);
+                await pesanKoin.edit(buatPayloadCoinflipV2({ userId, taruhan, status: 'spinning', spinStep: step }));
             }
 
             const menang = Math.random() < 0.5;
-            const hadiah = menang ? taruhan * 2 : 0;
-            const perubahanSaldo = hadiah - taruhan;
-            tambahSaldo(uangData, userId, hadiah);
-            statePemain.stats.games = (statePemain.stats.games || 0) + 1;
-            simpanRiwayat(statePemain, 'coinflip', perubahanSaldo, menang ? 'menang' : 'kalah');
-            simpanUang();
-            simpanOwoState();
+            const infoHasil = await selesaikanHasilMiniGame({
+                member: message.member,
+                pemain: statePemain,
+                uangData,
+                userId,
+                game: 'cf',
+                taruhan,
+                menang,
+                payoutDasar: menang ? taruhan * 2 : 0,
+                detail: menang ? 'menang' : 'kalah',
+                notifyChannel: message.channel
+            });
             taruhanDiselesaikan = true;
-            return await pesanKoin.edit(teksHasilCoinflip(userId, taruhan, menang));
+            return await pesanKoin.edit(buatPayloadCoinflipV2({
+                userId,
+                taruhan,
+                status: menang ? 'win' : 'loss',
+                payout: infoHasil.payoutTotal,
+                streak: infoHasil.streak,
+                xp: infoHasil.xpDiterima,
+                bonusStreakKoin: infoHasil.bonusStreakKoin,
+                saldoText: tampilkanSaldo(userId, uangData[userId]),
+                actionRows: tombolMainLagi(userId, 'cf', taruhan)
+            }));
         } catch (error) {
             if (!taruhanDiselesaikan) {
                 tambahSaldo(uangData, userId, taruhan);
                 simpanUang();
             }
             console.error('Gagal memproses coinflip:', error);
+            if (pesanKoin) {
+                return pesanKoin.edit(buatPayloadMiniGameV2({
+                    accentColor: V2_COLOR_ERROR,
+                    headerText: taruhanDiselesaikan
+                        ? '⚠️ Hasil coinflip sudah disimpan, tetapi pesan gagal diperbarui.'
+                        : '⚠️ Coinflip gagal diproses; taruhan sudah dikembalikan.'
+                })).catch(replyError => console.error('Gagal memberi tahu pemain tentang coinflip:', replyError));
+            }
             return message.reply(taruhanDiselesaikan
                 ? '⚠️ Hasil coinflip sudah diproses dan saldo tersimpan, tetapi pesan hasil gagal diperbarui.'
                 : '⚠️ Coinflip gagal diproses; taruhan sudah dikembalikan.')
@@ -5778,31 +7467,57 @@ async function prosesPesan(message) {
         kurangiSaldo(uangData, userId, taruhan);
         simpanUang();
         let taruhanDiselesaikan = false;
+        let pesanSlot = null;
         try {
             const hasilSlot = acakSimbolSlot();
-            const pesanSlot = await message.reply(teksSlot(acakSimbolSlot(), taruhan, '⬇️ Gulungan berputar...'));
-            await animasikanSlot(content => pesanSlot.edit(content), taruhan, hasilSlot);
+            pesanSlot = await message.reply(buatPayloadSlotV2({ userId, simbol: acakSimbolSlot(), taruhan, status: 'spinning' }));
+            for (let step = 0; step < 2; step++) {
+                await jeda(400);
+                const frame = hasilSlot.map((s, idx) => (idx <= step ? s : acakSimbolSlot()[0]));
+                await pesanSlot.edit(buatPayloadSlotV2({ userId, simbol: frame, taruhan, status: 'spinning' }));
+            }
 
-            const hadiah = hitungHadiahSlot(hasilSlot, taruhan);
-            tambahSaldo(uangData, userId, hadiah);
-            statePemain.stats.games = (statePemain.stats.games || 0) + 1;
-            simpanRiwayat(statePemain, 'slot', hadiah - taruhan, hasilSlot.join(' '));
-            simpanUang();
-            simpanOwoState();
-            taruhanDiselesaikan = true;
-            const hasil = hadiah
-                ? `🎉 Menang **${formatUang(hadiah)} koin**!`
-                : `💀 Zonk! Taruhan **${formatUang(taruhan)} koin** hilang.`;
-            return await pesanSlot.edit({
-                content: `${teksSlot(hasilSlot, taruhan, hasil)}\n💰 Saldo: **${tampilkanSaldo(userId, uangData[userId])}**.`,
-                components: tombolMainLagi(userId, 'slot', taruhan)
+            const hadiahDasar = hitungHadiahSlot(hasilSlot, taruhan);
+            const infoHasil = await selesaikanHasilMiniGame({
+                member: message.member,
+                pemain: statePemain,
+                uangData,
+                userId,
+                game: 'slot',
+                taruhan,
+                menang: hadiahDasar > 0,
+                payoutDasar: hadiahDasar,
+                detail: hasilSlot.join(' '),
+                notifyChannel: message.channel
             });
+            taruhanDiselesaikan = true;
+            const statusSlot = hadiahDasar >= taruhan * 5 ? 'jackpot' : hadiahDasar > 0 ? 'win' : 'loss';
+            return await pesanSlot.edit(buatPayloadSlotV2({
+                userId,
+                simbol: hasilSlot,
+                taruhan,
+                status: statusSlot,
+                payout: infoHasil.payoutTotal,
+                streak: infoHasil.streak,
+                xp: infoHasil.xpDiterima,
+                bonusStreakKoin: infoHasil.bonusStreakKoin,
+                saldoText: tampilkanSaldo(userId, uangData[userId]),
+                actionRows: tombolMainLagi(userId, 'slot', taruhan)
+            }));
         } catch (error) {
             if (!taruhanDiselesaikan) {
                 tambahSaldo(uangData, userId, taruhan);
                 simpanUang();
             }
             console.error('Gagal memproses slot:', error);
+            if (pesanSlot) {
+                return pesanSlot.edit(buatPayloadMiniGameV2({
+                    accentColor: V2_COLOR_ERROR,
+                    headerText: taruhanDiselesaikan
+                        ? '⚠️ Hasil slot sudah disimpan, tetapi pesan gagal diperbarui.'
+                        : '⚠️ Slot gagal diproses; taruhan sudah dikembalikan.'
+                })).catch(replyError => console.error('Gagal memberi tahu pemain tentang slot:', replyError));
+            }
             return message.reply(taruhanDiselesaikan
                 ? '⚠️ Hasil slot sudah diproses dan saldo tersimpan, tetapi pesan hasil gagal diperbarui.'
                 : '⚠️ Slot gagal diproses; taruhan sudah dikembalikan.')
@@ -5824,6 +7539,7 @@ async function prosesPesan(message) {
 
         kurangiSaldo(uangData, userId, taruhan);
         statePemain.stats.games = (statePemain.stats.games || 0) + 1;
+        catatProgresQuest(statePemain, 'activity', 1);
         simpanRiwayat(statePemain, 'mines mulai', -taruhan, `${jumlahBom} bom`);
         simpanUang();
         simpanOwoState();
@@ -5839,13 +7555,21 @@ async function prosesPesan(message) {
         const buatTombol = () => buatKomponenMines({
             taruhan, jumlahBom, aman, bom: nomorRanjau, pilihan, selesai, processing
         });
-        const buatKartu = status => buatTampilanMines({
-            taruhan, jumlahBom, jumlahBerlian: aman.size, status, aman, bom: nomorRanjau, pilihan
+        const buatKartu = (status, extra = {}) => buatTampilanMines({
+            userId,
+            taruhan,
+            jumlahBom,
+            jumlahBerlian: aman.size,
+            status,
+            aman,
+            bom: nomorRanjau,
+            pilihan,
+            streak: extra.streak || 0,
+            xp: extra.xp || 0,
+            saldoText: extra.saldoText || null,
+            actionRows: extra.actionRows || buatTombol()
         });
-        const pesanGame = await message.reply({
-            ...buatKartu('playing'),
-            components: buatTombol()
-        });
+        const pesanGame = await message.reply(buatKartu('playing'));
         const collector = pesanGame.createMessageComponentCollector({
             time: 120000,
             filter: interaction => interaction.customId.startsWith('mines-')
@@ -5863,17 +7587,24 @@ async function prosesPesan(message) {
                 }
                 if (interaction.customId === 'mines-cashout') {
                     const hadiah = hitungCashOut();
+                    const menang = aman.size > 0;
+                    if (menang) {
+                        statePemain.gameWinStreak = (statePemain.gameWinStreak || 0) + 1;
+                        statePemain.bestGameStreak = Math.max(statePemain.bestGameStreak || 0, statePemain.gameWinStreak);
+                    }
                     tambahSaldo(uangData, userId, hadiah);
                     simpanRiwayat(statePemain, 'mines cash out', hadiah - taruhan, `${aman.size} berlian, ${jumlahBom} bom`);
                     simpanUang();
                     simpanOwoState();
+                    const xpRes = await tambahXpPemain(message.member, statePemain, menang ? 10 + Math.min(10, aman.size * 2) : 0, message.channel);
                     selesai = true;
                     collector.stop('selesai');
-                    await interaction.update({
-                        content: '',
-                        ...buatKartu('cashout'),
-                        components: [...buatTombol(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
-                    });
+                    await interaction.update(buatKartu('cashout', {
+                        streak: statePemain.gameWinStreak,
+                        xp: xpRes.xpDiterima,
+                        saldoText: tampilkanSaldo(userId, uangData[userId]),
+                        actionRows: [...buatTombol(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
+                    }));
                     return;
                 }
 
@@ -5886,24 +7617,21 @@ async function prosesPesan(message) {
                 processing = true;
                 collector.resetTimer();
                 pilihan.set(nomor, 'rolling');
-                await interaction.update({
-                    ...buatKartu('rolling'),
-                    components: buatTombol()
-                });
-                await jeda(700);
+                await interaction.update(buatKartu('rolling'));
+                await jeda(650);
 
                 if (nomorRanjau.has(nomor)) {
                     pilihan.set(nomor, 'mine');
+                    statePemain.gameWinStreak = 0;
                     selesai = true;
                     simpanUang();
                     simpanRiwayat(statePemain, 'mines kalah', -taruhan, `${aman.size} berlian, ${jumlahBom} bom`);
                     simpanOwoState();
                     collector.stop('selesai');
-                    await interaction.editReply({
-                        content: '',
-                        ...buatKartu('loss'),
-                        components: [...buatTombol(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
-                    });
+                    await interaction.editReply(buatKartu('loss', {
+                        saldoText: tampilkanSaldo(userId, uangData[userId]),
+                        actionRows: [...buatTombol(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
+                    }));
                     return;
                 }
 
@@ -5911,25 +7639,26 @@ async function prosesPesan(message) {
                 pilihan.set(nomor, 'diamond');
                 if (aman.size === 9 - jumlahBom) {
                     const hadiah = hitungCashOut();
+                    statePemain.gameWinStreak = (statePemain.gameWinStreak || 0) + 1;
+                    statePemain.bestGameStreak = Math.max(statePemain.bestGameStreak || 0, statePemain.gameWinStreak);
                     tambahSaldo(uangData, userId, hadiah);
                     simpanRiwayat(statePemain, 'mines jackpot', hadiah - taruhan, `${aman.size} berlian, ${jumlahBom} bom`);
                     simpanUang();
                     simpanOwoState();
+                    const xpRes = await tambahXpPemain(message.member, statePemain, 20, message.channel);
                     selesai = true;
                     collector.stop('selesai');
-                    await interaction.editReply({
-                        content: '',
-                        ...buatKartu('win'),
-                        components: [...buatTombol(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
-                    });
+                    await interaction.editReply(buatKartu('win', {
+                        streak: statePemain.gameWinStreak,
+                        xp: xpRes.xpDiterima,
+                        saldoText: tampilkanSaldo(userId, uangData[userId]),
+                        actionRows: [...buatTombol(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
+                    }));
                     return;
                 }
 
                 processing = false;
-                await interaction.editReply({
-                    ...buatKartu('playing'),
-                    components: buatTombol()
-                });
+                await interaction.editReply(buatKartu('playing'));
             } catch (error) {
                 processing = false;
                 if (!apakahErrorInteraksiKedaluwarsa(error)) {
@@ -5948,11 +7677,10 @@ async function prosesPesan(message) {
             simpanOwoState();
             selesai = true;
             try {
-                await pesanGame.edit({
-                    content: '',
-                    ...buatKartu('timeout'),
-                    components: [...buatTombol(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
-                });
+                await pesanGame.edit(buatKartu('timeout', {
+                    saldoText: tampilkanSaldo(userId, uangData[userId]),
+                    actionRows: [...buatTombol(), ...tombolMainLagi(userId, 'mines', taruhan, String(jumlahBom))]
+                }));
             } catch (error) {
                 console.error('Gagal memperbarui pesan mines setelah timeout:', error);
             }
@@ -5972,41 +7700,60 @@ async function prosesPesan(message) {
         kurangiSaldo(uangData, userId, taruhan);
         simpanUang();
         let taruhanDiselesaikan = false;
+        let pesanDadu = null;
         try {
-            const pesanDadu = await message.reply(`🎲 **ADU ANGKA**\nTaruhan dicadangkan: **${formatUang(taruhan)} koin**\nMengocok dadu...`);
-            let angkaPemain = 0;
-            let angkaBot = 0;
-            for (let putaran = 0; putaran < 5; putaran++) {
+            let angkaPemain = Math.floor(Math.random() * 101);
+            let angkaBot = Math.floor(Math.random() * 101);
+            pesanDadu = await message.reply(buatPayloadGambleV2({ userId, taruhan, angkaPemain, angkaBot, status: 'rolling' }));
+            for (let putaran = 0; putaran < 2; putaran++) {
+                await jeda(420);
                 angkaPemain = Math.floor(Math.random() * 101);
                 angkaBot = Math.floor(Math.random() * 101);
-                await jeda(350);
-                await pesanDadu.edit(`🎲 **ADU ANGKA**\nTaruhan: **${formatUang(taruhan)} koin**\nKamu: **${angkaPemain}** | Lawan: **${angkaBot}**`);
+                await pesanDadu.edit(buatPayloadGambleV2({ userId, taruhan, angkaPemain, angkaBot, status: 'rolling' }));
             }
             const menang = angkaPemain > angkaBot;
             const seri = angkaPemain === angkaBot;
-            if (menang) tambahSaldo(uangData, userId, taruhan * 2);
-            else if (seri) tambahSaldo(uangData, userId, taruhan);
-            const perubahanSaldo = seri ? 0 : menang ? taruhan : -taruhan;
-            statePemain.stats.games = (statePemain.stats.games || 0) + 1;
-            simpanRiwayat(statePemain, 'gamble', perubahanSaldo, `${angkaPemain} vs ${angkaBot}`);
-            simpanUang();
-            simpanOwoState();
-            taruhanDiselesaikan = true;
-            const hasil = seri
-                ? '🤝 Seri! Taruhan dikembalikan.'
-                : menang
-                    ? `🎉 Kamu menang **${formatUang(taruhan)} koin**!`
-                    : `💀 Kamu kalah **${formatUang(taruhan)} koin**.`;
-            return await pesanDadu.edit({
-                content: `🎲 **HASIL ADU ANGKA**\nKamu: **${angkaPemain}** | Lawan: **${angkaBot}**\n${hasil}\nSaldo: **${tampilkanSaldo(userId, uangData[userId])}**.`,
-                components: tombolMainLagi(userId, 'gamble', taruhan)
+            const infoHasil = await selesaikanHasilMiniGame({
+                member: message.member,
+                pemain: statePemain,
+                uangData,
+                userId,
+                game: 'gamble',
+                taruhan,
+                menang,
+                seri,
+                payoutDasar: menang ? taruhan * 2 : 0,
+                detail: `${angkaPemain} vs ${angkaBot}`,
+                notifyChannel: message.channel
             });
+            taruhanDiselesaikan = true;
+            return await pesanDadu.edit(buatPayloadGambleV2({
+                userId,
+                taruhan,
+                angkaPemain,
+                angkaBot,
+                status: seri ? 'draw' : menang ? 'win' : 'loss',
+                payout: infoHasil.payoutTotal,
+                streak: infoHasil.streak,
+                xp: infoHasil.xpDiterima,
+                bonusStreakKoin: infoHasil.bonusStreakKoin,
+                saldoText: tampilkanSaldo(userId, uangData[userId]),
+                actionRows: tombolMainLagi(userId, 'gamble', taruhan)
+            }));
         } catch (error) {
             if (!taruhanDiselesaikan) {
                 tambahSaldo(uangData, userId, taruhan);
                 simpanUang();
             }
             console.error('Gagal memproses gamble:', error);
+            if (pesanDadu) {
+                return pesanDadu.edit(buatPayloadMiniGameV2({
+                    accentColor: V2_COLOR_ERROR,
+                    headerText: taruhanDiselesaikan
+                        ? '⚠️ Hasil gamble sudah disimpan, tetapi pesan gagal diperbarui.'
+                        : '⚠️ Gamble gagal diproses; taruhan sudah dikembalikan.'
+                })).catch(replyError => console.error('Gagal memberi tahu pemain tentang gamble:', replyError));
+            }
             return message.reply(taruhanDiselesaikan
                 ? '⚠️ Hasil gamble sudah diproses dan saldo tersimpan, tetapi pesan hasil gagal diperbarui.'
                 : '⚠️ Gamble gagal diproses; taruhan sudah dikembalikan.')
@@ -6045,6 +7792,11 @@ async function prosesPesan(message) {
                         .setCustomId(`rank:rewards:${guildId}`)
                         .setLabel('Level Role Rewards')
                         .setEmoji('🎖️')
+                        .setStyle(ButtonStyle.Secondary),
+                    new ButtonBuilder()
+                        .setCustomId(`rank:themes:${guildId}`)
+                        .setLabel('Tema Card')
+                        .setEmoji('🎨')
                         .setStyle(ButtonStyle.Secondary)
                 )]
             });
@@ -6428,6 +8180,47 @@ client.on('interactionCreate', async interaction => {
             await prosesModalVolumeMusik(interaction);
             return;
         }
+        if (interaction.isStringSelectMenu() && interaction.customId.startsWith('music-fav-play:')) {
+            if (!interaction.guild) {
+                await interaction.reply({ content: '❌ Fitur musik hanya tersedia di server.', ephemeral: true });
+                return;
+            }
+            const [, targetGuildId, targetUserId] = interaction.customId.split(':');
+            if (targetGuildId !== interaction.guild.id || interaction.user.id !== targetUserId) {
+                await interaction.reply({ content: '⚠️ Menu favorit ini milik pengguna lain.', ephemeral: true });
+                return;
+            }
+            const voiceChannel = interaction.member?.voice?.channel;
+            if (!voiceChannel || voiceChannel.type !== ChannelType.GuildVoice) {
+                await interaction.reply({ content: '🔊 Masuk ke voice channel terlebih dahulu untuk memutar lagu favorit.', ephemeral: true });
+                return;
+            }
+            const serverData = ambilDataServer(interaction.guild.id);
+            const pemain = ambilDataPemain(serverData, interaction.user.id, interaction.guild.id);
+            const idx = Number(interaction.values[0]);
+            const favTrack = Number.isInteger(idx) ? pemain.favoriteTracks?.[idx] : null;
+            if (!favTrack) {
+                await interaction.reply({ content: '⚠️ Lagu favorit tidak ditemukan.', ephemeral: true });
+                return;
+            }
+            const state = ambilStateMusik(interaction.guild.id);
+            if (state.queue.length >= MAX_MUSIC_QUEUE) {
+                await interaction.reply({ content: `⚠️ Antrean penuh (maksimal ${MAX_MUSIC_QUEUE} lagu).`, ephemeral: true });
+                return;
+            }
+            await interaction.deferReply({ ephemeral: true });
+            try {
+                await hubungkanPemutarMusik(state, { guild: interaction.guild }, voiceChannel);
+                batalkanIdleMusik(state);
+                if (!state.textChannel) state.textChannel = interaction.channel;
+                state.queue.push({ ...favTrack, requestedBy: interaction.user.id });
+                void mulaiTrackBerikutnya(state);
+                await interaction.editReply(`🎵 **${amanUntukTeksDiscord(favTrack.title)}** dari favorit ditambahkan ke antrean!`);
+            } catch (error) {
+                await interaction.editReply(`❌ ${error.message || 'Gagal memutar lagu favorit.'}`);
+            }
+            return;
+        }
     if (!interaction.isButton() && !interaction.isModalSubmit() && !interaction.isStringSelectMenu() && !interaction.isUserSelectMenu() && !interaction.isRoleSelectMenu()) return;
     const guild = interaction.guild;
     const customId = interaction.customId;
@@ -6474,6 +8267,7 @@ client.on('interactionCreate', async interaction => {
 
             tambahSaldo(uangData, shift.userId, totalPay);
             pemain.stats.works = (pemain.stats.works || 0) + 1;
+            catatProgresQuest(pemain, 'work', 1);
             simpanRiwayat(pemain, 'work', totalPay, `${shift.jobTitle}${chosenOption.correct ? ' (Sukses)' : ' (Upah dasar)'}`);
             simpanUang();
             simpanOwoState();
@@ -6512,6 +8306,132 @@ client.on('interactionCreate', async interaction => {
         }
     }
 
+    if (customId.startsWith('shop:') || customId.startsWith('inv:') || customId.startsWith('quest:')) {
+        if (!guild) {
+            await interaction.reply({ content: '❌ Fitur ini hanya berlaku di dalam server Discord.', ephemeral: true });
+            return;
+        }
+        const parts = customId.split(':');
+        const prefixJenis = parts[0];
+        const aksi = parts[1];
+        const targetGuildId = prefixJenis === 'inv' && aksi === 'use' ? parts[3] : parts[2];
+        const pemilikId = prefixJenis === 'inv' && aksi === 'use' ? parts[4] : parts[3];
+        if (targetGuildId !== guild.id) {
+            await interaction.reply({ content: '❌ Panel ini tidak berasal dari server ini.', ephemeral: true });
+            return;
+        }
+        if (pemilikId && interaction.user.id !== pemilikId) {
+            await interaction.reply({
+                content: `Panel ini dibuka oleh orang lain. Jalankan \`ltn ${prefixJenis}\` untuk membuka milikmu.`,
+                ephemeral: true
+            });
+            return;
+        }
+        const serverData = ambilDataServer(guild.id);
+        const pemain = ambilDataPemain(serverData, interaction.user.id, guild.id);
+        const uangData = economyData.servers[guild.id];
+
+        if (prefixJenis === 'shop') {
+            if (aksi === 'inv') {
+                await interaction.reply({
+                    ...buatPayloadInventory(guild.id, interaction.user.id, pemain),
+                    ephemeral: true
+                });
+                return;
+            }
+            if (interaction.isStringSelectMenu() && aksi === 'buy') {
+                const idItem = interaction.values[0];
+                const item = ITEM_TOKO[idItem];
+                if (!item) {
+                    await interaction.reply({ content: '⚠️ Item tidak tersedia.', ephemeral: true });
+                    return;
+                }
+                if (!cukupSaldo(uangData, interaction.user.id, item.harga)) {
+                    await interaction.update(buatPayloadToko(guild.id, interaction.user.id, serverData, pemain, uangData, `❌ Koin tidak cukup untuk membeli **${item.nama}** (${formatUang(item.harga)} koin).`));
+                    return;
+                }
+                kurangiSaldo(uangData, interaction.user.id, item.harga);
+                pemain.inventory[idItem] = (pemain.inventory[idItem] || 0) + 1;
+                simpanRiwayat(pemain, 'pembelian', -item.harga, `${item.nama} ×1`);
+                simpanUang();
+                simpanOwoState();
+                await interaction.update(buatPayloadToko(guild.id, interaction.user.id, serverData, pemain, uangData, `✅ Berhasil membeli **${item.emoji} ${item.nama}** seharga **${formatUang(item.harga)} koin**!`));
+                return;
+            }
+        }
+
+        if (prefixJenis === 'inv') {
+            if (aksi === 'refresh') {
+                await interaction.update(buatPayloadInventory(guild.id, interaction.user.id, pemain));
+                return;
+            }
+            if (aksi === 'use') {
+                const idItem = parts[2];
+                const res = pakaiItemInventory({
+                    serverData,
+                    pemain,
+                    uangData,
+                    userId: interaction.user.id,
+                    idItem
+                });
+                await interaction.update(buatPayloadInventory(guild.id, interaction.user.id, pemain, res.message));
+                return;
+            }
+        }
+
+        if (prefixJenis === 'quest') {
+            if (aksi === 'refresh') {
+                await interaction.update(buatPayloadQuest(guild.id, interaction.user.id, pemain));
+                return;
+            }
+            if (aksi === 'claim') {
+                const quest = ambilQuestHarian(pemain);
+                let totalCoins = 0;
+                let totalXp = 0;
+                const claimedNames = [];
+                let allDone = true;
+
+                for (const def of DAILY_QUEST_DEFS) {
+                    const prog = Math.min(def.target, Number(quest.progress[def.id] || 0));
+                    if (prog < def.target) {
+                        allDone = false;
+                        continue;
+                    }
+                    if (!quest.claimed[def.id]) {
+                        quest.claimed[def.id] = true;
+                        totalCoins += def.coinReward;
+                        totalXp += def.xpReward;
+                        claimedNames.push(def.nama);
+                    }
+                }
+                if (allDone && !quest.bonusClaimed) {
+                    quest.bonusClaimed = true;
+                    totalCoins += QUEST_ALL_BONUS_COINS;
+                    totalXp += QUEST_ALL_BONUS_XP;
+                    claimedNames.push('Bonus Semua Misi');
+                }
+                if (claimedNames.length === 0) {
+                    await interaction.update(buatPayloadQuest(guild.id, interaction.user.id, pemain, 'ℹ️ Belum ada hadiah misi baru yang siap diklaim.'));
+                    return;
+                }
+                tambahSaldo(uangData, interaction.user.id, totalCoins);
+                simpanRiwayat(pemain, 'quest harian', totalCoins, claimedNames.join(', '));
+                simpanUang();
+                simpanOwoState();
+                const member = interaction.member || await guild.members.fetch(interaction.user.id).catch(() => null);
+                const xpRes = await tambahXpPemain(member, pemain, totalXp, interaction.channel);
+                const levelNote = xpRes.naikLevel ? ` • 🎉 Naik ke **Level ${pemain.level}**!` : '';
+                await interaction.update(buatPayloadQuest(
+                    guild.id,
+                    interaction.user.id,
+                    pemain,
+                    `🎉 Klaim sukses (**${claimedNames.join(', ')}**): **+${formatUang(totalCoins)} koin** & **+${totalXp} EXP**${levelNote}`
+                ));
+                return;
+            }
+        }
+    }
+
     if (customId.startsWith('rank:')) {
         if (!guild) {
             await interaction.reply({ content: '❌ Fitur ini hanya berlaku di dalam server Discord.', ephemeral: true });
@@ -6542,6 +8462,49 @@ client.on('interactionCreate', async interaction => {
                 embeds: [buatEmbedDaftarLevelRole(guild, serverData)],
                 ephemeral: true
             });
+            return;
+        }
+        if (interaction.isButton() && action === 'themes') {
+            const pemain = ambilDataPemain(serverData, interaction.user.id, guild.id);
+            const uangData = economyData.servers[guild.id];
+            await interaction.reply({
+                ...buatPayloadTokoTema(guild.id, interaction.user.id, pemain, uangData),
+                ephemeral: true
+            });
+            return;
+        }
+        if (interaction.isStringSelectMenu() && action === 'select-theme') {
+            if (pageRaw && interaction.user.id !== pageRaw) {
+                await interaction.reply({ content: 'Panel tema ini milik pengguna lain.', ephemeral: true });
+                return;
+            }
+            const themeId = interaction.values[0];
+            const tema = RANK_THEMES[themeId];
+            if (!tema) {
+                await interaction.reply({ content: '⚠️ Tema tidak ditemukan.', ephemeral: true });
+                return;
+            }
+            const pemain = ambilDataPemain(serverData, interaction.user.id, guild.id);
+            const uangData = economyData.servers[guild.id];
+            const unlocked = Array.isArray(pemain.unlockedThemes) ? pemain.unlockedThemes : ['pink'];
+            let note = '';
+            if (!unlocked.includes(themeId)) {
+                if (!cukupSaldo(uangData, interaction.user.id, tema.price)) {
+                    await interaction.update(buatPayloadTokoTema(guild.id, interaction.user.id, pemain, uangData, `❌ Koin tidak cukup untuk membeli tema **${tema.name}** (${formatUang(tema.price)} koin).`));
+                    return;
+                }
+                kurangiSaldo(uangData, interaction.user.id, tema.price);
+                unlocked.push(themeId);
+                pemain.unlockedThemes = unlocked;
+                simpanRiwayat(pemain, 'tema rank card', -tema.price, tema.name);
+                simpanUang();
+                note = `🎉 Membeli & memasang tema **${tema.emoji} ${tema.name}** seharga **${formatUang(tema.price)} koin**!`;
+            } else {
+                note = `✅ Tema Rank Card diubah ke **${tema.emoji} ${tema.name}**! Jalankan \`/rank\` untuk melihat hasilnya.`;
+            }
+            pemain.rankTheme = themeId;
+            simpanOwoState();
+            await interaction.update(buatPayloadTokoTema(guild.id, interaction.user.id, pemain, uangData, note));
             return;
         }
     }
@@ -6940,6 +8903,66 @@ client.on('interactionCreate', async interaction => {
         await interaction.reply({ content: '❌ Unknown confession action.', ephemeral: true });
         return;
     }
+    if (interaction.isButton() && customId.startsWith('zoo:')) {
+        if (!guild) {
+            await interaction.reply({ content: '❌ Fitur Zoo hanya berlaku di dalam server Discord.', ephemeral: true });
+            return;
+        }
+        const [, zooAction, targetGuildId, pemilikId] = customId.split(':');
+        if (targetGuildId !== guild.id) {
+            await interaction.reply({ content: '❌ Panel Zoo ini tidak berasal dari server ini.', ephemeral: true });
+            return;
+        }
+        if (pemilikId && interaction.user.id !== pemilikId) {
+            await interaction.reply({ content: 'Panel Zoo ini milik pengguna lain. Ketik `ltn zoo` untuk membuka milikmu.', ephemeral: true });
+            return;
+        }
+        const server = ambilDataServer(guild.id);
+        const pemain = ambilDataPemain(server, interaction.user.id, guild.id);
+        const uangData = economyData.servers[guild.id];
+        const member = interaction.member || await guild.members.fetch(interaction.user.id).catch(() => null);
+
+        if (zooAction === 'dex') {
+            await interaction.update(buatPayloadZooDex(guild.id, interaction.user.id, member, pemain));
+            return;
+        }
+        if (zooAction === 'back') {
+            await interaction.update(buatPayloadZoo(guild.id, interaction.user.id, member, pemain));
+            return;
+        }
+        if (zooAction === 'bait') {
+            const res = pakaiItemInventory({ serverData: server, pemain, uangData, userId: interaction.user.id, idItem: 'umpan' });
+            await interaction.update(buatPayloadZoo(guild.id, interaction.user.id, member, pemain, res.message));
+            return;
+        }
+        if (zooAction === 'sell-dupes' || zooAction === 'sell-all') {
+            const hasil = zooAction === 'sell-all'
+                ? jualZoo(pemain, uangData, interaction.user.id)
+                : jualDuplikatZoo(pemain, uangData, interaction.user.id);
+            const note = hasil.ok
+                ? `💰 Berhasil menjual **${formatUang(hasil.hewanTerjual)} ${zooAction === 'sell-all' ? 'hewan' : 'duplikat'}** seharga **${formatUang(hasil.hasilJual)} koin**!`
+                : hasil.reason === 'no_dupes'
+                    ? 'ℹ️ Belum ada duplikat hewan untuk dijual.'
+                    : '⚠️ Penjualan gagal diproses atau tidak ada hewan.';
+            await interaction.update(buatPayloadZoo(guild.id, interaction.user.id, member, pemain, note));
+            return;
+        }
+        if (zooAction === 'hunt') {
+            const hasil = berburu(server, pemain, guild.id, interaction.user.id, uangData);
+            if (!hasil.ok) {
+                await interaction.update(buatPayloadZoo(guild.id, interaction.user.id, member, pemain, `⏳ Kamu bisa berburu lagi <t:${Math.ceil((Date.now() + hasil.sisaCooldown) / 1000)}:R>.`));
+                return;
+            }
+            const xpRes = await tambahXpPemain(member, pemain, hasil.huntXp, interaction.channel);
+            const tangkapan = hasil.extraHewan
+                ? `**${hasil.hewan.nama}** + **${hasil.extraHewan.nama}** 🔥 **DOUBLE CATCH!**`
+                : `**${hasil.hewan.nama}** (*${hasil.hewan.kelangkaan}*)`;
+            const note = `🏹 Mendapat ${tangkapan} (+${xpRes.xpDiterima} EXP)${hasil.newSpecies.length ? ` • 📖 Spesies baru: **${hasil.newSpecies.join(', ')}**` : ''}${hasil.milestonesHit.length ? ` • 🏆 Milestone **${hasil.milestonesHit.map(m => m.label).join(', ')}**` : ''}`;
+            await interaction.update(buatPayloadZoo(guild.id, interaction.user.id, member, pemain, note));
+            return;
+        }
+    }
+
     if (interaction.isButton() && customId.startsWith('replay:')) {
         const [, game, ownerId, rawBet, pilihan = 'none'] = customId.split(':');
         if (!guild || interaction.user.id !== ownerId) {
@@ -6953,14 +8976,25 @@ client.on('interactionCreate', async interaction => {
         }
         const server = ambilDataServer(guild.id);
         const pemain = ambilDataPemain(server, ownerId, guild.id);
+        const uangData = economyData.servers[guild.id];
+        const memberReplay = interaction.member || await guild.members.fetch(ownerId).catch(() => null);
         if (game === 'hunt') {
-            const hasil = berburu(server, pemain, guild.id, ownerId);
+            const hasil = berburu(server, pemain, guild.id, ownerId, uangData);
             if (!hasil.ok) {
                 await interaction.reply({ content: `⏳ Kamu bisa berburu lagi <t:${Math.ceil((Date.now() + hasil.sisaCooldown) / 1000)}:R>.`, ephemeral: true });
                 return;
             }
+            const xpRes = await tambahXpPemain(memberReplay, pemain, hasil.huntXp, interaction.channel);
+            const tangkapanText = hasil.extraHewan
+                ? `**${hasil.hewan.nama}** (*${hasil.hewan.kelangkaan}*) + **${hasil.extraHewan.nama}** (*${hasil.extraHewan.kelangkaan}*) 🔥 **DOUBLE CATCH!**`
+                : `**${hasil.hewan.nama}**! Kelangkaan: **${hasil.hewan.kelangkaan}**`;
+            const nilaiTotal = hasil.hewan.nilai + (hasil.extraHewan?.nilai || 0);
+            const dexText = hasil.newSpecies.length ? `\n📖 Spesies baru terbuka di Dex: **${hasil.newSpecies.join(', ')}**!` : '';
+            const msText = hasil.milestonesHit.length
+                ? `\n🏆 Milestone Dex: **${hasil.milestonesHit.map(m => `${m.label} (+${formatUang(m.coins)} koin)`).join(', ')}**!`
+                : '';
             await interaction.update({
-                content: `🏹 Kamu berburu dan mendapatkan **${hasil.hewan.nama}**! Kelangkaan: **${hasil.hewan.kelangkaan}**.${hasil.pakaiUmpan ? ' 🪤 Umpan hoki digunakan.' : ''} Nilai jual: **${formatUang(hasil.hewan.nilai)} koin**.`,
+                content: `🏹 Kamu berburu dan mendapatkan ${tangkapanText}.${hasil.pakaiUmpan ? ' 🪤 Umpan hoki digunakan.' : ''} Nilai jual: **${formatUang(nilaiTotal)} koin** • ⭐ **+${xpRes.xpDiterima} EXP**.${dexText}${msText}`,
                 components: tombolMainLagi(ownerId, 'hunt', 0)
             });
             return;
@@ -6971,7 +9005,6 @@ client.on('interactionCreate', async interaction => {
         }
         const taruhan = Number(rawBet);
         const cooldownMs = COOLDOWN_MINI_GAME;
-        const uangData = economyData.servers[guild.id];
         if (!Number.isSafeInteger(taruhan) || taruhan < 1) {
             await interaction.reply({ content: 'Data taruhan tidak valid. Mulai permainan kembali dari command.', ephemeral: true });
             return;
@@ -6995,76 +9028,116 @@ client.on('interactionCreate', async interaction => {
         kurangiSaldo(uangData, ownerId, taruhan);
         simpanUang();
         let sudahSettlement = false;
+        const asalV2 = Boolean(interaction.message?.flags?.has(MessageFlags.IsComponentsV2));
+        const kirimAwalV2 = payload => (asalV2 ? interaction.update(payload) : interaction.reply(payload));
         try {
-            await interaction.update({
-                content: game === 'cf'
-                    ? 'The coin spins... 🪙'
-                    : game === 'slot'
-                        ? teksSlot(acakSimbolSlot(), taruhan, '⬇️ Gulungan berputar...')
-                        : `🎲 **ADU ANGKA** — taruhan **${formatUang(taruhan)} koin**\nMengocok dadu...`,
-                embeds: [],
-                components: []
-            });
-
-            let perubahanSaldo = 0;
-            let hasilDetail = '';
-            let narasi = '';
+            let payloadAkhir = null;
             if (game === 'cf') {
-                for (const bingkai of ['⚪', '🟡', '⚪']) {
-                    await jeda(400);
-                    await interaction.editReply({ content: `The coin spins... ${bingkai}` });
+                await kirimAwalV2(buatPayloadCoinflipV2({ userId: ownerId, taruhan, status: 'spinning', spinStep: 0 }));
+                for (const step of [1, 2]) {
+                    await jeda(420);
+                    await interaction.editReply(buatPayloadCoinflipV2({ userId: ownerId, taruhan, status: 'spinning', spinStep: step }));
                 }
                 const menang = Math.random() < 0.5;
-                const hadiah = menang ? taruhan * 2 : 0;
-                perubahanSaldo = hadiah - taruhan;
-                tambahSaldo(uangData, ownerId, hadiah);
-                hasilDetail = menang ? 'menang' : 'kalah';
-                narasi = menang ? `🎉 Kamu menang **${formatUang(hadiah)} koin**!` : `💀 Kamu kalah **${formatUang(taruhan)} koin**.`;
+                const infoHasil = await selesaikanHasilMiniGame({
+                    member: memberReplay,
+                    pemain,
+                    uangData,
+                    userId: ownerId,
+                    game: 'cf',
+                    taruhan,
+                    menang,
+                    payoutDasar: menang ? taruhan * 2 : 0,
+                    detail: menang ? 'menang' : 'kalah',
+                    notifyChannel: interaction.channel
+                });
+                payloadAkhir = buatPayloadCoinflipV2({
+                    userId: ownerId,
+                    taruhan,
+                    status: menang ? 'win' : 'loss',
+                    payout: infoHasil.payoutTotal,
+                    streak: infoHasil.streak,
+                    xp: infoHasil.xpDiterima,
+                    bonusStreakKoin: infoHasil.bonusStreakKoin,
+                    saldoText: tampilkanSaldo(ownerId, uangData[ownerId]),
+                    actionRows: tombolMainLagi(ownerId, 'cf', taruhan)
+                });
             } else if (game === 'slot') {
                 const hasil = acakSimbolSlot();
-                await animasikanSlot(content => interaction.editReply({ content }), taruhan, hasil);
-                const hadiah = hitungHadiahSlot(hasil, taruhan);
-                perubahanSaldo = hadiah - taruhan;
-                tambahSaldo(uangData, ownerId, hadiah);
-                hasilDetail = hasil.join(' ');
-                narasi = hadiah > taruhan
-                    ? `🎉 Jackpot! Hadiah **${formatUang(hadiah)} koin**.`
-                    : hadiah > 0
-                        ? `✨ Menang **${formatUang(hadiah)} koin**.`
-                        : `💀 Zonk! Taruhan **${formatUang(taruhan)} koin** hilang.`;
+                await kirimAwalV2(buatPayloadSlotV2({ userId: ownerId, simbol: acakSimbolSlot(), taruhan, status: 'spinning' }));
+                for (let step = 0; step < 2; step++) {
+                    await jeda(400);
+                    const frame = hasil.map((s, idx) => (idx <= step ? s : acakSimbolSlot()[0]));
+                    await interaction.editReply(buatPayloadSlotV2({ userId: ownerId, simbol: frame, taruhan, status: 'spinning' }));
+                }
+                const hadiahDasar = hitungHadiahSlot(hasil, taruhan);
+                const infoHasil = await selesaikanHasilMiniGame({
+                    member: memberReplay,
+                    pemain,
+                    uangData,
+                    userId: ownerId,
+                    game: 'slot',
+                    taruhan,
+                    menang: hadiahDasar > 0,
+                    payoutDasar: hadiahDasar,
+                    detail: hasil.join(' '),
+                    notifyChannel: interaction.channel
+                });
+                const statusSlot = hadiahDasar >= taruhan * 5 ? 'jackpot' : hadiahDasar > 0 ? 'win' : 'loss';
+                payloadAkhir = buatPayloadSlotV2({
+                    userId: ownerId,
+                    simbol: hasil,
+                    taruhan,
+                    status: statusSlot,
+                    payout: infoHasil.payoutTotal,
+                    streak: infoHasil.streak,
+                    xp: infoHasil.xpDiterima,
+                    bonusStreakKoin: infoHasil.bonusStreakKoin,
+                    saldoText: tampilkanSaldo(ownerId, uangData[ownerId]),
+                    actionRows: tombolMainLagi(ownerId, 'slot', taruhan)
+                });
             } else {
-                let angkaPemain = 0;
-                let angkaBot = 0;
-                for (let putaran = 0; putaran < 5; putaran++) {
+                let angkaPemain = Math.floor(Math.random() * 101);
+                let angkaBot = Math.floor(Math.random() * 101);
+                await kirimAwalV2(buatPayloadGambleV2({ userId: ownerId, taruhan, angkaPemain, angkaBot, status: 'rolling' }));
+                for (let putaran = 0; putaran < 2; putaran++) {
+                    await jeda(420);
                     angkaPemain = Math.floor(Math.random() * 101);
                     angkaBot = Math.floor(Math.random() * 101);
-                    await jeda(350);
-                    await interaction.editReply({ content: `🎲 **ADU ANGKA** — taruhan **${formatUang(taruhan)} koin**\nKamu: **${angkaPemain}** | Lawan: **${angkaBot}**` });
+                    await interaction.editReply(buatPayloadGambleV2({ userId: ownerId, taruhan, angkaPemain, angkaBot, status: 'rolling' }));
                 }
                 const menang = angkaPemain > angkaBot;
                 const seri = angkaPemain === angkaBot;
-                perubahanSaldo = seri ? 0 : menang ? taruhan : -taruhan;
-                if (menang) tambahSaldo(uangData, ownerId, taruhan);
-                else if (seri) tambahSaldo(uangData, ownerId, taruhan);
-                hasilDetail = `${angkaPemain} vs ${angkaBot}`;
-                narasi = seri ? '🤝 Seri! Taruhan dikembalikan.' : menang ? `🎉 Kamu menang **${formatUang(taruhan)} koin**!` : `💀 Kamu kalah **${formatUang(taruhan)} koin**.`;
+                const infoHasil = await selesaikanHasilMiniGame({
+                    member: memberReplay,
+                    pemain,
+                    uangData,
+                    userId: ownerId,
+                    game: 'gamble',
+                    taruhan,
+                    menang,
+                    seri,
+                    payoutDasar: menang ? taruhan * 2 : 0,
+                    detail: `${angkaPemain} vs ${angkaBot}`,
+                    notifyChannel: interaction.channel
+                });
+                payloadAkhir = buatPayloadGambleV2({
+                    userId: ownerId,
+                    taruhan,
+                    angkaPemain,
+                    angkaBot,
+                    status: seri ? 'draw' : menang ? 'win' : 'loss',
+                    payout: infoHasil.payoutTotal,
+                    streak: infoHasil.streak,
+                    xp: infoHasil.xpDiterima,
+                    bonusStreakKoin: infoHasil.bonusStreakKoin,
+                    saldoText: tampilkanSaldo(ownerId, uangData[ownerId]),
+                    actionRows: tombolMainLagi(ownerId, 'gamble', taruhan)
+                });
             }
 
-            pemain.stats.games = (pemain.stats.games || 0) + 1;
-            simpanRiwayat(pemain, game === 'cf' ? 'coinflip' : game, perubahanSaldo, hasilDetail);
-            simpanUang();
-            simpanOwoState();
             sudahSettlement = true;
-            const hasilPesan = game === 'slot'
-                ? teksSlot(hasilDetail.split(' '), taruhan, narasi)
-                : `🎲 **HASIL ADU ANGKA**\n${hasilDetail}\n${narasi}`;
-            await interaction.editReply({
-                content: game === 'cf'
-                    ? teksHasilCoinflip(ownerId, taruhan, perubahanSaldo > 0)
-                    : `${hasilPesan}\n💰 Saldo: **${tampilkanSaldo(ownerId, uangData[ownerId])}**.`,
-                embeds: [],
-                components: game === 'cf' ? [] : tombolMainLagi(ownerId, game, taruhan)
-            });
+            await interaction.editReply(payloadAkhir);
         } catch (error) {
             if (!sudahSettlement) {
                 tambahSaldo(uangData, ownerId, taruhan);
@@ -7074,12 +9147,12 @@ client.on('interactionCreate', async interaction => {
             }
             console.error(`Gagal menjalankan replay ${game}:`, error);
             if (interaction.deferred || interaction.replied) {
-                await interaction.editReply({
-                    content: sudahSettlement
-                        ? 'Hasil sudah disimpan, tetapi pesan gagal diperbarui.'
-                        : 'Permainan gagal diproses; taruhan telah dikembalikan.',
-                    components: []
-                }).catch(replyError => console.error('Gagal mengirim status replay:', replyError));
+                await interaction.editReply(buatPayloadMiniGameV2({
+                    accentColor: V2_COLOR_ERROR,
+                    headerText: sudahSettlement
+                        ? '⚠️ Hasil sudah disimpan, tetapi pesan gagal diperbarui.'
+                        : '⚠️ Permainan gagal diproses; taruhan telah dikembalikan.'
+                })).catch(replyError => console.error('Gagal mengirim status replay:', replyError));
             } else {
                 await interaction.reply({ content: 'Permainan gagal diproses.', ephemeral: true }).catch(replyError => console.error('Gagal memberi tahu pemain:', replyError));
             }
@@ -7396,10 +9469,15 @@ client.on('interactionCreate', async interaction => {
             return;
         }
         if (action === 'hunt') {
-            const hasil = berburu(server, pemain, guild.id, ownerId);
-            const status = hasil.ok
-                ? `🏹 Mendapat **${hasil.hewan.nama}** (${hasil.hewan.kelangkaan}), nilai jual ${formatUang(hasil.hewan.nilai)} koin.${hasil.pakaiUmpan ? ' Umpan digunakan.' : ''}`
-                : `⏳ Berburu lagi <t:${Math.ceil((Date.now() + hasil.sisaCooldown) / 1000)}:R>.`;
+            const hasil = berburu(server, pemain, guild.id, ownerId, uangData);
+            let status;
+            if (hasil.ok) {
+                const xpRes = await tambahXpPemain(member, pemain, hasil.huntXp, interaction.channel);
+                const hewanInfo = hasil.extraHewan ? `${hasil.hewan.nama} + ${hasil.extraHewan.nama} 🔥` : `${hasil.hewan.nama} (${hasil.hewan.kelangkaan})`;
+                status = `🏹 Mendapat **${hewanInfo}**, nilai jual ${formatUang(hasil.hewan.nilai + (hasil.extraHewan?.nilai || 0))} koin (+${xpRes.xpDiterima} EXP).${hasil.pakaiUmpan ? ' Umpan digunakan.' : ''}`;
+            } else {
+                status = `⏳ Berburu lagi <t:${Math.ceil((Date.now() + hasil.sisaCooldown) / 1000)}:R>.`;
+            }
             await interaction.update({
                 embeds: [buatDashboardEmbed(guild.id, member, status)],
                 components: buatKontrolDashboard(ownerId)
@@ -7429,6 +9507,11 @@ client.on('interactionCreate', async interaction => {
                             .setCustomId(`rank:rewards:${guild.id}`)
                             .setLabel('Level Role Rewards')
                             .setEmoji('🎖️')
+                            .setStyle(ButtonStyle.Secondary),
+                        new ButtonBuilder()
+                            .setCustomId(`rank:themes:${guild.id}`)
+                            .setLabel('Tema Card')
+                            .setEmoji('🎨')
                             .setStyle(ButtonStyle.Secondary)
                     )],
                     ephemeral: true
@@ -8180,7 +10263,9 @@ client.on('interactionCreate', async interaction => {
             ? 'tempvoice:'
             : interaction.isUserSelectMenu()
                 ? 'tempvoice-user:'
-                : 'tempvoice-modal:';
+                : interaction.isStringSelectMenu()
+                    ? 'tempvoice-preset:'
+                    : 'tempvoice-modal:';
     if (!interaction.customId.startsWith(prefix)) return;
 
     let action;
@@ -8208,6 +10293,11 @@ client.on('interactionCreate', async interaction => {
             await interaction.reply({ content: 'Masuk ke voice sementara milikmu terlebih dahulu untuk menggunakan panel bersama.', ephemeral: true });
             return;
         }
+    } else if (prefix === 'tempvoice-preset:') {
+        const parts = interaction.customId.split(':');
+        action = 'apply-preset';
+        roomId = parts[1];
+        panelOwnerId = parts[2];
     } else {
         const parts = interaction.customId.split(':');
         [, action, roomId, panelOwnerId] = parts;
@@ -8253,6 +10343,56 @@ client.on('interactionCreate', async interaction => {
 
     if (!isOwner) {
         await interaction.reply({ content: `Panel ini hanya dapat digunakan pemilik voice (<@${ownerId}>).`, ephemeral: true });
+        return;
+    }
+
+    if (interaction.isStringSelectMenu() && action === 'apply-preset') {
+        if (panelOwnerId !== ownerId) {
+            await interaction.reply({ content: 'Menu preset ini tidak berlaku lagi.', ephemeral: true });
+            return;
+        }
+        const presetId = interaction.values[0];
+        const preset = VOICE_ROOM_PRESETS[presetId];
+        if (!preset) {
+            await interaction.reply({ content: '⚠️ Preset voice tidak ditemukan.', ephemeral: true });
+            return;
+        }
+        try {
+            const pemilik = await guild.members.fetch(ownerId).catch(() => null);
+            const namaBaru = `${preset.prefix} • ${pemilik?.displayName || interaction.user.username}`.slice(0, 100);
+            const maxBitrate = guild.maximumBitrate || 96000;
+            const bitrate = Math.min(preset.bitrate, maxBitrate);
+            await room.edit({
+                name: namaBaru,
+                userLimit: preset.limit,
+                bitrate
+            }, `Terapkan preset ${preset.label} oleh ${interaction.user.tag}`);
+            await room.permissionOverwrites.edit(guild.roles.everyone.id, preset.locked
+                ? { ViewChannel: false, Connect: false }
+                : { ViewChannel: null, Connect: null });
+            await room.permissionOverwrites.edit(ownerId, {
+                ViewChannel: true,
+                Connect: true,
+                Speak: true
+            });
+            catatAksiPanelVoice(guild.id, room, interaction.user, `menerapkan preset ${preset.label}`);
+            await interaction.update({
+                content: `${preset.emoji} Preset **${preset.label}** diterapkan ke **${namaBaru}** (batas ${preset.limit} orang, ${preset.locked ? 'terkunci' : 'terbuka'}).`,
+                components: []
+            });
+        } catch (error) {
+            console.error('Gagal menerapkan preset voice:', error);
+            await interaction.reply({ content: '❌ Gagal menerapkan preset voice. Periksa izin **Manage Channels** bot.', ephemeral: true }).catch(() => {});
+        }
+        return;
+    }
+
+    if (interaction.isButton() && action === 'preset') {
+        await interaction.reply({
+            content: `🎛️ Pilih preset konfigurasi instan untuk **${room.name}**:`,
+            components: [buatMenuPresetVoice(roomId, ownerId)],
+            ephemeral: true
+        });
         return;
     }
 
@@ -8593,6 +10733,12 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
                         reason: `Voice sementara untuk ${memberVoice.user.tag}`
                     });
                     serverVoice.voice.rooms[room.id] = memberVoice.id;
+                    const pemainVoice = ambilDataPemain(serverVoice, memberVoice.id, guild.id);
+                    const sekarangVoice = Date.now();
+                    if (sekarangVoice - (pemainVoice.lastTempVoiceXpAt || 0) >= 15 * 60 * 1000) {
+                        pemainVoice.lastTempVoiceXpAt = sekarangVoice;
+                        await tambahXpPemain(memberVoice, pemainVoice, 10, null);
+                    }
                     simpanOwoState();
                     await memberVoice.voice.setChannel(room, 'Masuk ke voice sementara yang baru dibuat');
                 } catch (error) {
@@ -8620,6 +10766,19 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
                 }
                 voiceCreationLocks.delete(lockKey);
                 acquiredLockKey = null;
+            }
+        }
+
+        const stateMusik = musicQueues.get(guild.id);
+        if (stateMusik?.connection) {
+            const musicChId = stateMusik.connection.joinConfig?.channelId;
+            if (musicChId && (oldState.channelId === musicChId || newState.channelId === musicChId)) {
+                const musicCh = guild.channels.cache.get(musicChId);
+                const humanCount = musicCh?.members
+                    ? [...musicCh.members.values()].filter(m => m?.user && !m.user.bot).length
+                    : 0;
+                if (humanCount === 0) jadwalkanIdleMusik(stateMusik, 'empty');
+                else if (stateMusik.current || stateMusik.queue.length > 0) batalkanIdleMusik(stateMusik);
             }
         }
 
